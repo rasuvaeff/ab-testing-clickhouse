@@ -8,4 +8,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 - First version: tables for exposures, conversions and refunds, routes for delivery,
-  and `ResultsReader` with participants, conversions and net revenue per variant.
+  and `ResultsReader` with participants, conversions, net revenue per variant and a verdict.

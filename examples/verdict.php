@@ -15,16 +15,10 @@ use Rasuvaeff\AbTesting\AbTesting;
 use Rasuvaeff\AbTesting\ClickHouse\AnalyticsSchema;
 use Rasuvaeff\AbTesting\ClickHouse\ResultsReader;
 use Rasuvaeff\AbTesting\ClickHouse\SchemaMigrations;
-use Rasuvaeff\AbTesting\ClickHouse\VariantConversions;
-use Rasuvaeff\AbTesting\ClickHouse\VariantRevenue;
 use Rasuvaeff\AbTesting\ConfigExperimentProvider;
 use Rasuvaeff\AbTesting\Event\ConversionValue;
 use Rasuvaeff\AbTesting\Outbox\OutboxTracker;
-use Rasuvaeff\AbTesting\Stats\ConversionData;
-use Rasuvaeff\AbTesting\Stats\DataProblem;
 use Rasuvaeff\AbTesting\Stats\Report;
-use Rasuvaeff\AbTesting\Stats\RevenueData;
-use Rasuvaeff\AbTesting\Stats\TestAnalysis;
 use Rasuvaeff\AbTesting\Stats\TestPlan;
 use Rasuvaeff\AbTesting\SystemClock;
 use Rasuvaeff\ClickHouseToolkit\ClickHouseClientFactory;
@@ -120,38 +114,8 @@ $plan = new TestPlan(
     plannedParticipants: 300,
     decidingMetrics: ['purchase', 'net_revenue'],
 );
-$byConversion = (new TestAnalysis(
-    plan: $plan,
-    assigned: array_map(static fn(VariantConversions $row): int => $row->assigned, $conversions->variants),
-))->conversion('purchase', array_values(array_map(
-    static fn(VariantConversions $row): ConversionData => new ConversionData(
-        variant: $row->variant,
-        participants: $row->participants,
-        converted: $row->converted,
-    ),
-    $conversions->variants,
-)));
-$byRevenue = (new TestAnalysis(
-    plan: $plan,
-    assigned: array_map(static fn(VariantRevenue $row): int => $row->assigned, $revenue->variants),
-))->revenue('net_revenue', array_values(array_map(
-    static fn(VariantRevenue $row): RevenueData => new RevenueData(
-        variant: $row->variant,
-        participants: $row->participants,
-        gross: $row->gross,
-        refunds: $row->refunds,
-        net: $row->net,
-        netSquares: $row->netSquares,
-        orders: $row->orders,
-        orderSquares: $row->orderSquares,
-        netOrderProducts: $row->netOrderProducts,
-    ),
-    $revenue->variants,
-)), array_values(array_filter([
-    $revenue->otherCurrencies > 0 ? DataProblem::MixedCurrencies : null,
-    $revenue->withoutAmount > 0 ? DataProblem::MissingAmounts : null,
-    $revenue->refundsAboveOrders > 0 ? DataProblem::RefundsAboveOrders : null,
-])));
+$byConversion = $conversions->verdict($plan, 'purchase');
+$byRevenue = $revenue->verdict($plan, 'net_revenue');
 
 foreach ($conversions->variants as $variant => $row) {
     printf(

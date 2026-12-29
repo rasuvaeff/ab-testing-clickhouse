@@ -1,7 +1,7 @@
 # ab-testing-clickhouse
 
 ClickHouse side of `rasuvaeff/ab-testing`: tables, routes for delivery, and the numbers
-of a test per variant. The verdict is in `rasuvaeff/ab-testing-stats`. PHP 8.3+,
+of a test per variant. The verdict comes from `rasuvaeff/ab-testing-stats`. PHP 8.3+,
 ClickHouse 24.8+.
 
 Install:
@@ -45,13 +45,18 @@ $revenue = $reader->revenue(
     attributionWindow: Duration::days(7), refundWindow: Duration::days(14),
     capPerParticipant: 100_000, asOf: null,
 ); // RevenueResults
+
+// the plan is made before the start and does not change
+$plan = new TestPlan(control: 'control', weights: $experiment->variants, plannedParticipants: 20_000, decidingMetrics: ['purchase', 'net_revenue']);
+$conversions->verdict($plan, 'purchase');  // Rasuvaeff\AbTesting\Stats\Report
+$revenue->verdict($plan, 'net_revenue');   // Report; amounts that are not sound give no verdict
 ```
 
 | Class | Fields |
 |---|---|
-| `ConversionResults` | `variants` (name => `VariantConversions`), `mixed` |
+| `ConversionResults` | `variants` (name => `VariantConversions`), `mixed`, `verdict(TestPlan, string $metric): Report` |
 | `VariantConversions` | `variant`, `assigned`, `participants`, `converted` |
-| `RevenueResults` | `variants` (name => `VariantRevenue`), `mixed`, `otherCurrencies`, `withoutAmount`, `refundsAboveOrders`, `lateRefunds`, `lateRefundAmount`, `isSound()` |
+| `RevenueResults` | `variants` (name => `VariantRevenue`), `mixed`, `otherCurrencies`, `withoutAmount`, `refundsAboveOrders`, `lateRefunds`, `lateRefundAmount`, `isSound()`, `verdict(TestPlan, string $metric): Report` |
 | `VariantRevenue` | `variant`, `assigned`, `participants`, `gross`, `refunds`, `net`, `netSquares`, `orders`, `orderSquares`, `netOrderProducts`, `capped` |
 
 `AnalyticsSchema` constants: `EXPOSURE_COLUMNS`, `CONVERSION_COLUMNS`, `REFUND_COLUMNS`.

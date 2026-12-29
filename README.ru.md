@@ -11,9 +11,8 @@
 
 ClickHouse для [`rasuvaeff/ab-testing`](https://github.com/rasuvaeff/ab-testing):
 таблицы показов, конверсий и возвратов, маршруты доставки и числа теста: участники,
-конверсии и чистая выручка по вариантам. Победил ли вариант, говорит
-[`rasuvaeff/ab-testing-stats`](https://github.com/rasuvaeff/ab-testing-stats): он
-принимает эти числа как есть.
+конверсии и чистая выручка по вариантам. Вердикт по ним выносит
+[`rasuvaeff/ab-testing-stats`](https://github.com/rasuvaeff/ab-testing-stats).
 
 > Используете AI-ассистента? В [llms.txt](llms.txt) — краткий справочник по API, который можно передать модели.
 > В проектах с Composer-плагином [llm/skills](https://github.com/roxblnfk/skills) скилл пакета появляется в `.agents/skills/` при установке.
@@ -22,7 +21,7 @@ ClickHouse для [`rasuvaeff/ab-testing`](https://github.com/rasuvaeff/ab-testi
 
 - PHP 8.3 – 8.6, 64 бита
 - ClickHouse 24.8 или новее; проверено на 24.8 и 25.6
-- `rasuvaeff/ab-testing` ^0.1
+- `rasuvaeff/ab-testing` ^0.1, `rasuvaeff/ab-testing-stats` ^0.1
 - `rasuvaeff/clickhouse-toolkit` ^1.14 и HTTP-клиент PSR-18, например `guzzlehttp/guzzle`
 
 ## Установка
@@ -153,8 +152,25 @@ $results->isSound();              // true
 
 ### Вердикт
 
-[examples/verdict.php](examples/verdict.php) передаёт числа в
-`rasuvaeff/ab-testing-stats`. Поля с обеих сторон называются одинаково.
+```php
+use Rasuvaeff\AbTesting\Stats\TestPlan;
+
+$plan = new TestPlan(
+    control: 'control',
+    weights: $experiment->variants,
+    plannedParticipants: 20_000,
+    decidingMetrics: ['purchase', 'net_revenue'],
+);
+
+$conversions->verdict($plan, 'purchase')->comparisons['green']->outcome;
+$revenue->verdict($plan, 'net_revenue')->comparisons['green']->outcome;
+// BetterThanControl, WorseThanControl, NoDecisionYet или SampleRatioMismatch
+```
+
+`$conversions` и `$revenue` — два отчёта выше. План составляют до старта и не меняют; как
+посчитать размер и как читать ответ, описано в `rasuvaeff/ab-testing-stats`. Если суммам
+нельзя верить, ответ — `NoDecisionYet` с причиной `DataProblem`. Весь путь от события до
+вердикта: [examples/verdict.php](examples/verdict.php).
 
 ### Срок хранения
 

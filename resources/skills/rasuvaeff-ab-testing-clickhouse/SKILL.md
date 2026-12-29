@@ -16,7 +16,7 @@ description: >-
 | Route messages of the outbox | `new MapClickHouseMessageRouter($schema->routes())` |
 | Conversions per variant | `ResultsReader::conversions()` |
 | Net revenue per variant | `ResultsReader::revenue()` |
-| Has a variant won | `rasuvaeff/ab-testing-stats`, not a comparison of the numbers by eye |
+| Has a variant won | `verdict($plan, $metric)` of the results, not a comparison of the numbers by eye |
 
 Do not write your own SQL over the tables for a report: duplicates, open windows and
 refunds are easy to miss, and the reader handles them.
@@ -26,7 +26,7 @@ refunds are easy to miss, and the reader handles them.
 1. **Windows and the cap are fixed before the start** and stored with the test. Changed
    after a look, they void the error level.
 2. **`assigned` goes to the check of the split, `participants` to the comparison.**
-3. **`isSound()` is checked before the verdict.**
+3. **Not sound amounts give no verdict**: when `isSound()` is false, find the cause first.
 4. **The definition of the experiment is the one the test ran with.** After a change of
    weights, salt or targeting the numbers start from zero.
 5. **`asOf` is earlier than now by the delay of delivery.**

@@ -11,10 +11,9 @@
 
 ClickHouse side of [`rasuvaeff/ab-testing`](https://github.com/rasuvaeff/ab-testing):
 the tables for exposures, conversions and refunds, the routes for delivery, and the
-numbers of a test: participants, conversions and net revenue per variant. Whether a
-variant has won is said by
-[`rasuvaeff/ab-testing-stats`](https://github.com/rasuvaeff/ab-testing-stats), which
-takes these numbers as they are.
+numbers of a test: participants, conversions and net revenue per variant. The verdict
+on them is made by
+[`rasuvaeff/ab-testing-stats`](https://github.com/rasuvaeff/ab-testing-stats).
 
 > Using an AI coding assistant? [llms.txt](llms.txt) contains a compact API reference you can share with the model.
 > Projects with the [llm/skills](https://github.com/roxblnfk/skills) Composer plugin also get the package's agent skill in `.agents/skills/` on install.
@@ -23,7 +22,7 @@ takes these numbers as they are.
 
 - PHP 8.3 – 8.6, 64-bit
 - ClickHouse 24.8 or newer; tested on 24.8 and 25.6
-- `rasuvaeff/ab-testing` ^0.1
+- `rasuvaeff/ab-testing` ^0.1, `rasuvaeff/ab-testing-stats` ^0.1
 - `rasuvaeff/clickhouse-toolkit` ^1.14 and a PSR-18 HTTP client, such as `guzzlehttp/guzzle`
 
 ## Installation
@@ -156,8 +155,26 @@ variant after the change, and is then a participant of both reports.
 
 ### The verdict
 
-[examples/verdict.php](examples/verdict.php) passes the numbers to
-`rasuvaeff/ab-testing-stats`. The fields have the same names on both sides.
+```php
+use Rasuvaeff\AbTesting\Stats\TestPlan;
+
+$plan = new TestPlan(
+    control: 'control',
+    weights: $experiment->variants,
+    plannedParticipants: 20_000,
+    decidingMetrics: ['purchase', 'net_revenue'],
+);
+
+$conversions->verdict($plan, 'purchase')->comparisons['green']->outcome;
+$revenue->verdict($plan, 'net_revenue')->comparisons['green']->outcome;
+// BetterThanControl, WorseThanControl, NoDecisionYet or SampleRatioMismatch
+```
+
+`$conversions` and `$revenue` are the two reports above. The plan is made before the start
+and does not change; how to size it and how to read the answer is described in
+`rasuvaeff/ab-testing-stats`. Amounts that are not sound give `NoDecisionYet` with the
+reason `DataProblem`. The whole way from an event to a verdict:
+[examples/verdict.php](examples/verdict.php).
 
 ### Retention
 

@@ -26,6 +26,7 @@
         "php": "8.3 - 8.6",
         "psr/log": "^3.0",
         "rasuvaeff/ab-testing": "^0.1",
+        "rasuvaeff/ab-testing-stats": "^0.1",
         "rasuvaeff/clickhouse-toolkit": "^1.14",
         "rasuvaeff/duration": "^1.2",
         "simpod/clickhouse-client": "^0.8"
@@ -37,7 +38,6 @@
         "infection/infection": "^0.35",
         "maglnet/composer-require-checker": "^4.17",
         "rasuvaeff/ab-testing-outbox": "^0.1",
-        "rasuvaeff/ab-testing-stats": "^0.1",
         "rasuvaeff/outbox": "^1.0",
         "rasuvaeff/rector-named-literals": "^1.0",
         "rasuvaeff/yii3-outbox-clickhouse": "^2.1",

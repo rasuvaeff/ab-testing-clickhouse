@@ -7,8 +7,8 @@ Guidance for AI agents working on this package. Read before changing code.
 ClickHouse side of the A/B testing family, namespace `Rasuvaeff\AbTesting\ClickHouse`:
 `AnalyticsSchema` (names, columns and routes), `SchemaMigrations`, and `ResultsReader`,
 which turns events into numbers per variant. Events come from `rasuvaeff/ab-testing`,
-delivery is in `rasuvaeff/ab-testing-outbox` or a log collector, the verdict is in
-`rasuvaeff/ab-testing-stats`.
+delivery is in `rasuvaeff/ab-testing-outbox` or a log collector, `verdict()` of
+the results hands the numbers to `rasuvaeff/ab-testing-stats`.
 
 ## Golden rules
 

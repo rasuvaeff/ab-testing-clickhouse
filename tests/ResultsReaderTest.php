@@ -131,7 +131,7 @@ final class ResultsReaderTest
                 'gross' => '9000', 'refunded' => '1000', 'net' => '7000', 'net_squares' => 1.5e7,
                 'kept_orders' => '4', 'order_squares' => 6, 'net_order_products' => 12000.5, 'capped' => '1',
                 'other_currencies' => '1', 'without_amount' => '2', 'refunds_above_orders' => '3',
-                'late_refunds' => '4', 'late_refund_amount' => '500',
+                'late_refunds' => '4', 'late_refund_amount' => 500.0,
             ],
             [
                 'variant_name' => 'control', 'assigned' => 1, 'participants' => 1, 'mixed_count' => 1,

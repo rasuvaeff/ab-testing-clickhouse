@@ -38,7 +38,7 @@ final class FakeClient implements ClickHouseClient
      */
     public static function answering(array $rows): self
     {
-        $json = implode("\n", array_map(static fn(array $row): string => json_encode($row, JSON_THROW_ON_ERROR), $rows));
+        $json = implode("\n", array_map(static fn(array $row): string => json_encode($row, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), $rows));
 
         return new self(static fn(string $sql, array $params, Format $format): Output => $format::output($json));
     }

@@ -1,0 +1,48 @@
+---
+name: rasuvaeff-ab-testing-clickhouse
+description: >-
+  Store A/B testing events in ClickHouse and read the numbers of a test with
+  rasuvaeff/ab-testing-clickhouse — AnalyticsSchema, SchemaMigrations, ResultsReader. Use
+  when creating the tables, routing ab.exposure.v1, ab.conversion.v1 and ab.refund.v1,
+  building a report of conversions or net revenue per variant, or explaining why
+  participants, orders or refunds are missing from it, in a project that has this package.
+---
+
+# rasuvaeff/ab-testing-clickhouse
+
+| Need | Use |
+|---|---|
+| Create the tables | `(new SchemaMigrations($client, $schema))->apply()` on deploy |
+| Route messages of the outbox | `new MapClickHouseMessageRouter($schema->routes())` |
+| Conversions per variant | `ResultsReader::conversions()` |
+| Net revenue per variant | `ResultsReader::revenue()` |
+| Has a variant won | `rasuvaeff/ab-testing-stats`, not a comparison of the numbers by eye |
+
+Do not write your own SQL over the tables for a report: duplicates, open windows and
+refunds are easy to miss, and the reader handles them.
+
+## Check on every change
+
+1. **Windows and the cap are fixed before the start** and stored with the test. Changed
+   after a look, they void the error level.
+2. **`assigned` goes to the check of the split, `participants` to the comparison.**
+3. **`isSound()` is checked before the verdict.**
+4. **The definition of the experiment is the one the test ran with.** After a change of
+   weights, salt or targeting the numbers start from zero.
+5. **`asOf` is earlier than now by the delay of delivery.**
+
+## Numbers are lower than expected
+
+| Symptom | Cause |
+|---|---|
+| Everything is zero | Another allocation: weights, salt or targeting have changed. Compare `allocation_id` in `ab_exposures` with `$experiment->allocationId` |
+| `assigned` is there, `participants` is small | Windows are still open. For revenue it is attribution plus refunds |
+| Exposures in the table, not in the report | `decision_reason` is a fallback or `forced`, or the first exposure is `carried_over` |
+| Many `mixed` | One person has two ids or variants: no store of assignments, or the id changes on sign-in |
+| Orders, but no revenue | `withoutAmount` or `otherCurrencies` is not zero |
+| Refunds not taken off | `lateRefunds`, or the refund has another order number than the conversion |
+
+```sql
+SELECT decision_reason, assignment_source, allocation_id, uniqExact(subject_id)
+FROM ab_exposures WHERE experiment = 'checkout' GROUP BY ALL
+```

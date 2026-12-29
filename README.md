@@ -1,0 +1,209 @@
+# rasuvaeff/ab-testing-clickhouse
+
+[![Latest Stable Version](https://poser.pugx.org/rasuvaeff/ab-testing-clickhouse/v)](https://packagist.org/packages/rasuvaeff/ab-testing-clickhouse)
+[![Total Downloads](https://poser.pugx.org/rasuvaeff/ab-testing-clickhouse/downloads)](https://packagist.org/packages/rasuvaeff/ab-testing-clickhouse)
+[![Build](https://github.com/rasuvaeff/ab-testing-clickhouse/actions/workflows/build.yml/badge.svg)](https://github.com/rasuvaeff/ab-testing-clickhouse/actions/workflows/build.yml)
+[![Static analysis](https://github.com/rasuvaeff/ab-testing-clickhouse/actions/workflows/static-analysis.yml/badge.svg)](https://github.com/rasuvaeff/ab-testing-clickhouse/actions/workflows/static-analysis.yml)
+[![Psalm level](https://img.shields.io/badge/psalm-level_1-blue.svg)](https://github.com/rasuvaeff/ab-testing-clickhouse/actions/workflows/static-analysis.yml)
+[![PHP](https://img.shields.io/packagist/dependency-v/rasuvaeff/ab-testing-clickhouse/php)](https://packagist.org/packages/rasuvaeff/ab-testing-clickhouse)
+[![License](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE.md)
+[Русская версия](README.ru.md)
+
+ClickHouse side of [`rasuvaeff/ab-testing`](https://github.com/rasuvaeff/ab-testing):
+the tables for exposures, conversions and refunds, the routes for delivery, and the
+numbers of a test: participants, conversions and net revenue per variant. Whether a
+variant has won is said by
+[`rasuvaeff/ab-testing-stats`](https://github.com/rasuvaeff/ab-testing-stats), which
+takes these numbers as they are.
+
+> Using an AI coding assistant? [llms.txt](llms.txt) contains a compact API reference you can share with the model.
+> Projects with the [llm/skills](https://github.com/roxblnfk/skills) Composer plugin also get the package's agent skill in `.agents/skills/` on install.
+
+## Requirements
+
+- PHP 8.3 – 8.6, 64-bit
+- ClickHouse 24.8 or newer; tested on 24.8 and 25.6
+- `rasuvaeff/ab-testing` ^0.1
+- `rasuvaeff/clickhouse-toolkit` ^1.14 and a PSR-18 HTTP client, such as `guzzlehttp/guzzle`
+
+## Installation
+
+```bash
+composer require rasuvaeff/ab-testing-clickhouse
+```
+
+## Usage
+
+### Tables
+
+```php
+use Rasuvaeff\AbTesting\ClickHouse\AnalyticsSchema;
+use Rasuvaeff\AbTesting\ClickHouse\SchemaMigrations;
+
+$schema = new AnalyticsSchema(); // ab_exposures, ab_conversions, ab_refunds
+(new SchemaMigrations($client, $schema))->apply();
+```
+
+`$client` is a `SimPod\ClickHouseClient\Client\ClickHouseClient`, for example from
+`ClickHouseClientFactory` of the toolkit. What has been applied is remembered in the
+table `_ab_testing_migrations`, and a second call does nothing. The constructor takes
+other names: `new AnalyticsSchema('shop.exposures', 'shop.conversions', 'shop.refunds')`.
+
+The columns are the fields of the
+[contract](https://github.com/rasuvaeff/ab-testing/blob/master/docs/contract-v1.md)
+plus `ingested_at`, the time of delivery.
+
+### Delivery
+
+| Way | What to do |
+|---|---|
+| Queue: `rasuvaeff/ab-testing-outbox` | Give the routes to the exporter of `rasuvaeff/yii3-outbox-clickhouse` |
+| Log: `LoggerTracker` of the core | Load the lines with [`vector.toml`](https://github.com/rasuvaeff/ab-testing/blob/master/examples/vector.toml) |
+
+```php
+use Rasuvaeff\Yii3OutboxClickHouse\MapClickHouseMessageRouter;
+
+$router = new MapClickHouseMessageRouter([...$schema->routes(), ...$otherRoutes]);
+```
+
+An event may be delivered twice. The report counts it once, whether or not the server
+has merged the rows.
+
+### Conversions
+
+```php
+use Rasuvaeff\AbTesting\ClickHouse\ResultsReader;
+use Rasuvaeff\Duration\Duration;
+
+$results = (new ResultsReader($client, $schema))->conversions(
+    experiment: $abTesting->experiments()->get('checkout'),
+    goal: 'purchase',
+    attributionWindow: Duration::days(7),
+);
+
+$results->variants['green']->participants; // 5120
+$results->variants['green']->converted;    // 402
+```
+
+| Field of a variant | Meaning |
+|---|---|
+| `assigned` | Who was drawn into the variant and saw it. For the check of the split |
+| `participants` | Those of them whose window has closed |
+| `converted` | Participants who reached the goal in their window |
+
+`$results->mixed` is how many subjects saw two variants. They are not counted in any.
+
+`asOf` gives the report as it was at a moment. When events are delivered with a delay,
+pass a moment before it: a window that has just closed may still lack its last
+conversions.
+
+### Revenue
+
+```php
+$results = (new ResultsReader($client, $schema))->revenue(
+    experiment: $abTesting->experiments()->get('checkout'),
+    goal: 'purchase',
+    currency: 'EUR',
+    attributionWindow: Duration::days(7),
+    refundWindow: Duration::days(14),
+    capPerParticipant: 100_000, // 1000.00 EUR
+);
+
+$results->variants['green']->net; // 1849300
+$results->isSound();              // true
+```
+
+| Field of a variant | Meaning |
+|---|---|
+| `gross`, `refunds` | Orders and what was returned of them, minor units |
+| `net` | `gross - refunds` of every participant, each cut down to the cap |
+| `orders` | Orders that were not refunded in full |
+| `capped` | How many participants were cut down |
+| `netSquares`, `orderSquares`, `netOrderProducts` | Sums over participants that the verdict needs |
+
+| Field of the report | Meaning |
+|---|---|
+| `otherCurrencies`, `withoutAmount` | Orders left out: another currency, or no amount |
+| `refundsAboveOrders` | Orders with more returned than paid, or returned in another currency |
+| `lateRefunds`, `lateRefundAmount` | Refunds after the window. They are not taken off: not every order has had the time for them |
+
+`isSound()` is false when one of the first three is not zero. Find the cause before
+you look at the winner.
+
+A participant is counted when both windows have closed. `refundWindow: Duration::zero()`
+waits for no refunds and takes none off: good for watching a test, not for the decision.
+
+**The cap.** One wholesale order outweighs a thousand usual ones, and without a cap a
+comparison of revenue is wrong more often than declared. Choose it before the start,
+for example as the amount that 1 customer of 100 exceeds, and do not change it during
+the test.
+
+### Who is counted
+
+| Case | Counted |
+|---|---|
+| Drawn in this allocation and saw the variant | Yes, from the first exposure |
+| Variant kept from an earlier allocation, `carried_over` | No: it was drawn with other weights |
+| Forced variant | No |
+| Fallback variant: targeting, experiment switched off | No: it shows the site as it was before the test |
+| Window still open | Only in `assigned` |
+| Conversion before the first exposure or after the window | No |
+
+**One allocation, one report.** A change of weights, salt or targeting starts a new
+allocation, and the numbers start from zero. For the earlier one pass the earlier
+definition of the experiment. Without a store of assignments a visitor may get another
+variant after the change, and is then a participant of both reports.
+
+### The verdict
+
+[examples/verdict.php](examples/verdict.php) passes the numbers to
+`rasuvaeff/ab-testing-stats`. The fields have the same names on both sides.
+
+### Retention
+
+Nothing is deleted by default. [retention/](retention) has two templates:
+`keep_for.sql` deletes rows older than a number of days, `keep_forever.sql` takes that
+back. Apply them yourself, to each table. Keep refunds at least as long as conversions,
+and everything longer than your longest test with both windows.
+
+### Size
+
+A report over 10 million exposures of 2 million participants took 1.6 s and 2.5 GiB of
+memory of the server, on 22 cores. The memory grows with the number of participants.
+
+## Security
+
+- Values go to the server as bound parameters. Names of tables are checked in
+  `AnalyticsSchema`.
+- `ResultsReader` only reads: give reports a user with `readonly = 1`.
+- `SchemaMigrations` creates tables: run it on deploy, not from a page.
+- `subject_id` is stored as it is. Use internal ids. To erase one person's events:
+  `ALTER TABLE ab_exposures DELETE WHERE subject_id = …`, and the same for
+  `ab_conversions`; a refund has no subject.
+
+## Examples
+
+See [examples/](examples/README.md).
+
+## Development
+
+```bash
+make install
+make build
+make cs-fix
+make psalm
+make test
+make test-coverage
+make mutation
+make release-check
+```
+
+The integration tests need a server and drop the tables they use:
+
+```bash
+CLICKHOUSE_HOST=127.0.0.1 CLICKHOUSE_PASSWORD=secret composer test:integration
+```
+
+## License
+
+BSD-3-Clause. See [LICENSE.md](LICENSE.md).

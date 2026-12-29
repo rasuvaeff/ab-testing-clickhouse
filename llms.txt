@@ -1,0 +1,59 @@
+# ab-testing-clickhouse
+
+ClickHouse side of `rasuvaeff/ab-testing`: tables, routes for delivery, and the numbers
+of a test per variant. The verdict is in `rasuvaeff/ab-testing-stats`. PHP 8.3+,
+ClickHouse 24.8+.
+
+Install:
+
+```
+composer require rasuvaeff/ab-testing-clickhouse
+```
+
+## Rules
+
+- `SchemaMigrations::apply()` on deploy; `ResultsReader` only reads and works for a `readonly = 1` user.
+- Tables are filled by a delivery worker or a log collector, never by the page.
+- A report covers one allocation of the given `Experiment`. After a change of weights, salt or targeting numbers start from zero; for the earlier ones pass the earlier definition.
+- Counted: subjects drawn in this allocation, from their first exposure. Not counted: `carried_over`, forced, fallback exposures, whoever saw two variants (`mixed`).
+- `assigned` goes to the check of the split, `participants` (closed windows) to the comparison.
+- Money is integers in minor units, one currency per report.
+- Fix `capPerParticipant` before the start. `isSound() === false` means: find the cause first.
+- `refundWindow: Duration::zero()` is a preliminary sum, not for the decision.
+- Duplicated deliveries are counted once.
+
+## API
+
+```php
+use Rasuvaeff\AbTesting\ClickHouse\AnalyticsSchema;
+use Rasuvaeff\AbTesting\ClickHouse\ResultsReader;
+use Rasuvaeff\AbTesting\ClickHouse\SchemaMigrations;
+use Rasuvaeff\Duration\Duration;
+
+$schema = new AnalyticsSchema(exposures: 'ab_exposures', conversions: 'ab_conversions', refunds: 'ab_refunds');
+$applied = (new SchemaMigrations($client, $schema, migrationsTable: '_ab_testing_migrations'))->apply(); // list of files
+$router = new MapClickHouseMessageRouter($schema->routes()); // rasuvaeff/yii3-outbox-clickhouse
+
+$reader = new ResultsReader($client, $schema);
+
+$conversions = $reader->conversions(
+    experiment: $experiment, goal: 'purchase', attributionWindow: Duration::days(7), asOf: null,
+); // ConversionResults
+
+$revenue = $reader->revenue(
+    experiment: $experiment, goal: 'purchase', currency: 'EUR',
+    attributionWindow: Duration::days(7), refundWindow: Duration::days(14),
+    capPerParticipant: 100_000, asOf: null,
+); // RevenueResults
+```
+
+| Class | Fields |
+|---|---|
+| `ConversionResults` | `variants` (name => `VariantConversions`), `mixed` |
+| `VariantConversions` | `variant`, `assigned`, `participants`, `converted` |
+| `RevenueResults` | `variants` (name => `VariantRevenue`), `mixed`, `otherCurrencies`, `withoutAmount`, `refundsAboveOrders`, `lateRefunds`, `lateRefundAmount`, `isSound()` |
+| `VariantRevenue` | `variant`, `assigned`, `participants`, `gross`, `refunds`, `net`, `netSquares`, `orders`, `orderSquares`, `netOrderProducts`, `capped` |
+
+`AnalyticsSchema` constants: `EXPOSURE_COLUMNS`, `CONVERSION_COLUMNS`, `REFUND_COLUMNS`.
+
+Retention: templates `retention/keep_for.sql` and `retention/keep_forever.sql`, never applied by the package.

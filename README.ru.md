@@ -1,0 +1,206 @@
+# rasuvaeff/ab-testing-clickhouse
+
+[![Latest Stable Version](https://poser.pugx.org/rasuvaeff/ab-testing-clickhouse/v)](https://packagist.org/packages/rasuvaeff/ab-testing-clickhouse)
+[![Total Downloads](https://poser.pugx.org/rasuvaeff/ab-testing-clickhouse/downloads)](https://packagist.org/packages/rasuvaeff/ab-testing-clickhouse)
+[![Build](https://github.com/rasuvaeff/ab-testing-clickhouse/actions/workflows/build.yml/badge.svg)](https://github.com/rasuvaeff/ab-testing-clickhouse/actions/workflows/build.yml)
+[![Static analysis](https://github.com/rasuvaeff/ab-testing-clickhouse/actions/workflows/static-analysis.yml/badge.svg)](https://github.com/rasuvaeff/ab-testing-clickhouse/actions/workflows/static-analysis.yml)
+[![Psalm level](https://img.shields.io/badge/psalm-level_1-blue.svg)](https://github.com/rasuvaeff/ab-testing-clickhouse/actions/workflows/static-analysis.yml)
+[![PHP](https://img.shields.io/packagist/dependency-v/rasuvaeff/ab-testing-clickhouse/php)](https://packagist.org/packages/rasuvaeff/ab-testing-clickhouse)
+[![License](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE.md)
+[English version](README.md)
+
+ClickHouse для [`rasuvaeff/ab-testing`](https://github.com/rasuvaeff/ab-testing):
+таблицы показов, конверсий и возвратов, маршруты доставки и числа теста: участники,
+конверсии и чистая выручка по вариантам. Победил ли вариант, говорит
+[`rasuvaeff/ab-testing-stats`](https://github.com/rasuvaeff/ab-testing-stats): он
+принимает эти числа как есть.
+
+> Используете AI-ассистента? В [llms.txt](llms.txt) — краткий справочник по API, который можно передать модели.
+> В проектах с Composer-плагином [llm/skills](https://github.com/roxblnfk/skills) скилл пакета появляется в `.agents/skills/` при установке.
+
+## Требования
+
+- PHP 8.3 – 8.6, 64 бита
+- ClickHouse 24.8 или новее; проверено на 24.8 и 25.6
+- `rasuvaeff/ab-testing` ^0.1
+- `rasuvaeff/clickhouse-toolkit` ^1.14 и HTTP-клиент PSR-18, например `guzzlehttp/guzzle`
+
+## Установка
+
+```bash
+composer require rasuvaeff/ab-testing-clickhouse
+```
+
+## Использование
+
+### Таблицы
+
+```php
+use Rasuvaeff\AbTesting\ClickHouse\AnalyticsSchema;
+use Rasuvaeff\AbTesting\ClickHouse\SchemaMigrations;
+
+$schema = new AnalyticsSchema(); // ab_exposures, ab_conversions, ab_refunds
+(new SchemaMigrations($client, $schema))->apply();
+```
+
+`$client` — это `SimPod\ClickHouseClient\Client\ClickHouseClient`, например из
+`ClickHouseClientFactory` тулкита. Что уже применено, записано в таблице
+`_ab_testing_migrations`, повторный вызов ничего не делает. Другие имена задаются в
+конструкторе: `new AnalyticsSchema('shop.exposures', 'shop.conversions', 'shop.refunds')`.
+
+Колонки — это поля
+[контракта](https://github.com/rasuvaeff/ab-testing/blob/master/docs/contract-v1.md)
+и `ingested_at`, время доставки.
+
+### Доставка
+
+| Способ | Что сделать |
+|---|---|
+| Очередь: `rasuvaeff/ab-testing-outbox` | Передать маршруты экспортёру `rasuvaeff/yii3-outbox-clickhouse` |
+| Лог: `LoggerTracker` ядра | Загружать строки по [`vector.toml`](https://github.com/rasuvaeff/ab-testing/blob/master/examples/vector.toml) |
+
+```php
+use Rasuvaeff\Yii3OutboxClickHouse\MapClickHouseMessageRouter;
+
+$router = new MapClickHouseMessageRouter([...$schema->routes(), ...$otherRoutes]);
+```
+
+Событие может быть доставлено дважды. Отчёт считает его один раз, слил сервер строки
+или нет.
+
+### Конверсии
+
+```php
+use Rasuvaeff\AbTesting\ClickHouse\ResultsReader;
+use Rasuvaeff\Duration\Duration;
+
+$results = (new ResultsReader($client, $schema))->conversions(
+    experiment: $abTesting->experiments()->get('checkout'),
+    goal: 'purchase',
+    attributionWindow: Duration::days(7),
+);
+
+$results->variants['green']->participants; // 5120
+$results->variants['green']->converted;    // 402
+```
+
+| Поле варианта | Что значит |
+|---|---|
+| `assigned` | Кому достался вариант и кто его видел. Для проверки долей |
+| `participants` | Те из них, чьё окно закрылось |
+| `converted` | Участники, достигшие цели в своём окне |
+
+`$results->mixed` — сколько человек видели два варианта. Они не считаются ни в одном.
+
+`asOf` даёт отчёт на заданный момент. Если события доставляются с задержкой, передайте
+момент до неё: в только что закрытом окне может не хватать последних конверсий.
+
+### Выручка
+
+```php
+$results = (new ResultsReader($client, $schema))->revenue(
+    experiment: $abTesting->experiments()->get('checkout'),
+    goal: 'purchase',
+    currency: 'EUR',
+    attributionWindow: Duration::days(7),
+    refundWindow: Duration::days(14),
+    capPerParticipant: 100_000, // 1000.00 EUR
+);
+
+$results->variants['green']->net; // 1849300
+$results->isSound();              // true
+```
+
+| Поле варианта | Что значит |
+|---|---|
+| `gross`, `refunds` | Заказы и возвраты по ним, в минимальных единицах валюты |
+| `net` | `gross - refunds` каждого участника, не больше потолка |
+| `orders` | Заказы, возвращённые не полностью |
+| `capped` | Скольких участников потолок урезал |
+| `netSquares`, `orderSquares`, `netOrderProducts` | Суммы по участникам, нужные для вердикта |
+
+| Поле отчёта | Что значит |
+|---|---|
+| `otherCurrencies`, `withoutAmount` | Заказы, которые не вошли: другая валюта или нет суммы |
+| `refundsAboveOrders` | Заказы, по которым вернули больше, чем заплатили, или в другой валюте |
+| `lateRefunds`, `lateRefundAmount` | Возвраты после окна. Они не вычитаются: не у каждого заказа было на них время |
+
+`isSound()` равно false, если хотя бы одно из первых трёх не ноль. Сначала найдите
+причину, потом смотрите на победителя.
+
+Участник считается, когда закрылись оба окна. `refundWindow: Duration::zero()` не ждёт
+возвратов и не вычитает их: годится следить за тестом, но не принимать решение.
+
+**Потолок.** Один оптовый заказ перевешивает тысячу обычных, и без потолка сравнение
+выручки ошибается чаще, чем заявлено. Выберите его до старта, например как сумму,
+которую превышает 1 покупатель из 100, и не меняйте во время теста.
+
+### Кто считается
+
+| Случай | Считается |
+|---|---|
+| Вариант выпал в этом распределении, и человек его видел | Да, с первого показа |
+| Вариант сохранён от прежнего распределения, `carried_over` | Нет: он выпал при других весах |
+| Вариант задан принудительно | Нет |
+| Запасной вариант: таргетинг, эксперимент выключен | Нет: это сайт, каким он был до теста |
+| Окно ещё открыто | Только в `assigned` |
+| Конверсия до первого показа или после окна | Нет |
+
+**Одно распределение — один отчёт.** Смена весов, соли или таргетинга начинает новое
+распределение, и числа начинаются с нуля. Для прежнего передайте прежнее определение
+эксперимента. Без хранилища назначений посетитель после смены может получить другой
+вариант и станет участником обоих отчётов.
+
+### Вердикт
+
+[examples/verdict.php](examples/verdict.php) передаёт числа в
+`rasuvaeff/ab-testing-stats`. Поля с обеих сторон называются одинаково.
+
+### Срок хранения
+
+По умолчанию ничего не удаляется. В [retention/](retention) два шаблона: `keep_for.sql`
+удаляет строки старше заданного числа дней, `keep_forever.sql` это отменяет. Применяйте
+их сами, к каждой таблице. Возвраты храните не меньше, чем конверсии, а всё вместе —
+дольше самого длинного теста с обоими окнами.
+
+### Объём
+
+Отчёт по 10 миллионам показов 2 миллионов участников занял 1,6 с и 2,5 ГиБ памяти
+сервера на 22 ядрах. Память растёт с числом участников.
+
+## Безопасность
+
+- Значения уходят на сервер связанными параметрами. Имена таблиц проверяет
+  `AnalyticsSchema`.
+- `ResultsReader` только читает: дайте отчётам пользователя с `readonly = 1`.
+- `SchemaMigrations` создаёт таблицы: запускайте при выкладке, а не со страницы.
+- `subject_id` хранится как есть. Используйте внутренние id. Чтобы удалить события
+  одного человека: `ALTER TABLE ab_exposures DELETE WHERE subject_id = …` и то же для
+  `ab_conversions`; у возврата субъекта нет.
+
+## Примеры
+
+См. [examples/](examples/README.md).
+
+## Разработка
+
+```bash
+make install
+make build
+make cs-fix
+make psalm
+make test
+make test-coverage
+make mutation
+make release-check
+```
+
+Интеграционным тестам нужен сервер; таблицы, с которыми они работают, они удаляют:
+
+```bash
+CLICKHOUSE_HOST=127.0.0.1 CLICKHOUSE_PASSWORD=secret composer test:integration
+```
+
+## Лицензия
+
+BSD-3-Clause. См. [LICENSE.md](LICENSE.md).

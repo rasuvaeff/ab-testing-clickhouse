@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Rasuvaeff\AbTesting\ClickHouse;
 
+use InvalidArgumentException;
 use Rasuvaeff\AbTesting\Event\EventType;
-use Rasuvaeff\ClickHouseToolkit\Identifier;
 
 /**
  * Names of the tables and their columns. Everything that writes, creates or
@@ -70,9 +70,11 @@ final readonly class AnalyticsSchema
         public string $conversions = 'ab_conversions',
         public string $refunds = 'ab_refunds',
     ) {
-        Identifier::assert($exposures);
-        Identifier::assert($conversions);
-        Identifier::assert($refunds);
+        foreach ([$exposures, $conversions, $refunds] as $table) {
+            if (preg_match('/^[A-Za-z_]\w*(\.[A-Za-z_]\w*)?\z/', $table) !== 1) {
+                throw new InvalidArgumentException(sprintf('Invalid table name "%s"', $table));
+            }
+        }
     }
 
     /**

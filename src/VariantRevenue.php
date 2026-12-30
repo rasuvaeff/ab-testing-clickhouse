@@ -16,6 +16,7 @@ final readonly class VariantRevenue
     /**
      * @param int $assigned everyone who entered the test with this variant
      * @param int $participants those of them whose attribution and refund windows have closed, buyers or not
+     * @param int $converted participants who reached the goal in the attribution window, whatever became of the order
      * @param int $gross everything they ordered in the attribution window
      * @param int $refunds everything refunded in the refund window
      * @param int $net gross minus refunds, after the cap
@@ -26,6 +27,7 @@ final readonly class VariantRevenue
         public string $variant,
         public int $assigned,
         public int $participants,
+        public int $converted,
         public int $gross,
         public int $refunds,
         public int $net,

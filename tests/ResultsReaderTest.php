@@ -244,7 +244,7 @@ final class ResultsReaderTest
     {
         $results = $this->revenue(FakeClient::answering([
             [
-                'variant_name' => 'green', 'assigned' => '12', 'participants' => '10', 'mixed_count' => '2',
+                'variant_name' => 'green', 'assigned' => '12', 'participants' => '10', 'mixed_count' => '2', 'converted_count' => '5',
                 'gross' => '9000', 'refunded' => '1000', 'net' => '7000', 'net_squares' => 1.5e7,
                 'kept_orders' => '4', 'order_squares' => 6, 'net_order_products' => 12000.5, 'capped' => '1',
                 'other_currencies' => '1', 'without_amount' => '2', 'refunds_above_orders' => '3',
@@ -262,6 +262,7 @@ final class ResultsReaderTest
             variant: $variant,
             assigned: $people,
             participants: $people,
+            converted: 0,
             gross: 0,
             refunds: 0,
             net: 0,
@@ -280,6 +281,7 @@ final class ResultsReaderTest
                     variant: 'green',
                     assigned: 12,
                     participants: 10,
+                    converted: 5,
                     gross: 9000,
                     refunds: 1000,
                     net: 7000,

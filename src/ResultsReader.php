@@ -31,8 +31,8 @@ use SimPod\ClickHouseClient\Format\JsonEachRow;
  *   window. A participant whose window is still open is only in `assigned`:
  *   otherwise the latest ones would look like those who did not buy.
  * - An event delivered twice counts once, whatever the server has merged so far.
- *   Reported again with another time, it counts at the earliest one: what the
- *   application said first, in whatever order the rows arrived.
+ *   Reported again with another time, it counts at the earliest of the times that
+ *   were delivered, in whatever order the rows arrived.
  *
  * Only reads, and works for a read-only user of the server.
  *
@@ -50,8 +50,8 @@ final readonly class ResultsReader
 
     /**
      * Names inside a query are quoted and have a hyphen, which no name of a table in
-     * {@see AnalyticsSchema} may have: a table called `orders` is not taken for a
-     * part of the query.
+     * {@see AnalyticsSchema} may have: a table called `orders` or `e` is not taken for
+     * a part of the query.
      */
     private const string ENTRANTS_NAME = '`ab-entrants`';
 
@@ -100,10 +100,10 @@ final readonly class ResultsReader
         SQL;
 
     /**
-     * One row for every event of the goal, for both reports. The rows of one event are
-     * put together by `event_id`, and the one with the earliest time wins: neither the
-     * order of delivery nor a merge on the server changes it. Rows of the same time are
-     * taken for equal. `argMin` takes a tuple, because it skips a NULL that stands alone.
+     * One row for every event of the goal. The rows of one event are put together by
+     * `event_id`, and the one with the earliest time wins: neither the order of delivery
+     * nor a merge on the server changes it. Rows of the same time are taken for equal,
+     * and which of two different ones counts is not defined. `argMin` takes a tuple, because it skips a NULL that stands alone.
      */
     private const string REACHED = <<<'SQL'
         `ab-reached` AS (
@@ -121,15 +121,25 @@ final readonly class ResultsReader
         )
         SQL;
 
+    /** The same rule without the money: a goal may have many more events than there are orders. */
+    private const string HAPPENED = <<<'SQL'
+        `ab-reached` AS (
+            SELECT argMin(subject_id, occurred_at) AS order_subject, min(occurred_at) AS ordered_at
+            FROM %1$s
+            WHERE experiment = {experiment:String} AND goal = {goal:String}
+            GROUP BY event_id
+        )
+        SQL;
+
     private const string CONVERSIONS = <<<'SQL'
         WITH %1$s,
         %2$s,
         `ab-converted` AS (
-            SELECT DISTINCT c.order_subject AS converted_id
-            FROM `ab-reached` AS c
-            INNER JOIN `ab-active` AS e ON e.subject_id = c.order_subject
-            WHERE c.ordered_at >= e.entered_at
-                AND c.ordered_at < e.entered_at + toIntervalSecond({attribution:UInt32})
+            SELECT DISTINCT `ab-c`.order_subject AS converted_id
+            FROM `ab-reached` AS `ab-c`
+            INNER JOIN `ab-active` AS `ab-e` ON `ab-e`.subject_id = `ab-c`.order_subject
+            WHERE `ab-c`.ordered_at >= `ab-e`.entered_at
+                AND `ab-c`.ordered_at < `ab-e`.entered_at + toIntervalSecond({attribution:UInt32})
         )
         SELECT
             entry_variant AS variant_name,
@@ -149,7 +159,8 @@ final readonly class ResultsReader
     /**
      * From events to orders, from orders to participants, from participants to
      * variants. A refund reported twice is put together like a conversion: by
-     * `event_id`, the earliest time wins. Every `ifNull` is there for a server where
+     * `event_id`, the earliest time wins. Without a refund window every refund is late, also
+     * one dated before its order by a clock that is behind. Every `ifNull` is there for a server where
      * `join_use_nulls` is on.
      */
     private const string REVENUE = <<<'SQL'
@@ -172,35 +183,35 @@ final readonly class ResultsReader
         ),
         `ab-orders` AS (
             SELECT
-                c.order_id AS order_id,
-                e.subject_id AS buyer_id,
-                c.order_key AS order_key,
-                c.ordered_at AS ordered_at,
-                ifNull(c.amount, 0) AS price,
-                c.amount IS NULL AS unpriced,
-                NOT unpriced AND c.order_currency != {currency:String} AS foreign_currency
-            FROM `ab-reached` AS c
-            INNER JOIN `ab-active` AS e ON e.subject_id = c.order_subject
-            WHERE NOT e.mixed
-                AND e.entered_at + toIntervalSecond({maturity:UInt32}) <= {as_of:DateTime64(3, 'UTC')}
-                AND c.ordered_at >= e.entered_at
-                AND c.ordered_at < e.entered_at + toIntervalSecond({attribution:UInt32})
+                `ab-c`.order_id AS order_id,
+                `ab-e`.subject_id AS buyer_id,
+                `ab-c`.order_key AS order_key,
+                `ab-c`.ordered_at AS ordered_at,
+                ifNull(`ab-c`.amount, 0) AS price,
+                `ab-c`.amount IS NULL AS unpriced,
+                NOT unpriced AND `ab-c`.order_currency != {currency:String} AS foreign_currency
+            FROM `ab-reached` AS `ab-c`
+            INNER JOIN `ab-active` AS `ab-e` ON `ab-e`.subject_id = `ab-c`.order_subject
+            WHERE NOT `ab-e`.mixed
+                AND `ab-e`.entered_at + toIntervalSecond({maturity:UInt32}) <= {as_of:DateTime64(3, 'UTC')}
+                AND `ab-c`.ordered_at >= `ab-e`.entered_at
+                AND `ab-c`.ordered_at < `ab-e`.entered_at + toIntervalSecond({attribution:UInt32})
         ),
         `ab-settled` AS (
             SELECT
-                o.order_id AS settled_id,
-                any(o.buyer_id) AS settled_buyer,
-                any(o.price) AS settled_price,
-                any(NOT o.unpriced AND NOT o.foreign_currency) AS counted,
-                any(o.unpriced) AS is_unpriced,
-                any(o.foreign_currency) AS is_foreign,
-                ifNull(sumIf(r.refund_amount, r.refunded_at < o.ordered_at + toIntervalSecond({refund:UInt32})), 0) AS refund,
-                ifNull(sumIf(r.refund_amount, r.refunded_at >= o.ordered_at + toIntervalSecond({refund:UInt32})), 0) AS late,
-                countIf(r.refunded_at >= o.ordered_at + toIntervalSecond({refund:UInt32})) AS late_count,
-                countIf(r.refund_key = o.order_key AND r.refund_currency != {currency:String}) AS foreign_refunds
-            FROM `ab-orders` AS o
-            LEFT JOIN `ab-refunds` AS r ON r.refund_key = o.order_key
-            GROUP BY o.order_id
+                `ab-o`.order_id AS settled_id,
+                any(`ab-o`.buyer_id) AS settled_buyer,
+                any(`ab-o`.price) AS settled_price,
+                any(NOT `ab-o`.unpriced AND NOT `ab-o`.foreign_currency) AS counted,
+                any(`ab-o`.unpriced) AS is_unpriced,
+                any(`ab-o`.foreign_currency) AS is_foreign,
+                ifNull(sumIf(`ab-r`.refund_amount, {refund:UInt32} > 0 AND `ab-r`.refunded_at < `ab-o`.ordered_at + toIntervalSecond({refund:UInt32})), 0) AS refund,
+                ifNull(sumIf(`ab-r`.refund_amount, `ab-r`.refund_key != '' AND ({refund:UInt32} = 0 OR `ab-r`.refunded_at >= `ab-o`.ordered_at + toIntervalSecond({refund:UInt32}))), 0) AS late,
+                countIf(`ab-r`.refund_key != '' AND ({refund:UInt32} = 0 OR `ab-r`.refunded_at >= `ab-o`.ordered_at + toIntervalSecond({refund:UInt32}))) AS late_count,
+                countIf(`ab-r`.refund_key = `ab-o`.order_key AND `ab-r`.refund_currency != {currency:String}) AS foreign_refunds
+            FROM `ab-orders` AS `ab-o`
+            LEFT JOIN `ab-refunds` AS `ab-r` ON `ab-r`.refund_key = `ab-o`.order_key
+            GROUP BY `ab-o`.order_id
         ),
         `ab-buyers` AS (
             SELECT
@@ -219,25 +230,26 @@ final readonly class ResultsReader
             GROUP BY settled_buyer
         )
         SELECT
-            e.entry_variant AS variant_name,
-            countIf(NOT e.mixed) AS assigned,
-            countIf(NOT e.mixed AND e.entered_at + toIntervalSecond({maturity:UInt32}) <= {as_of:DateTime64(3, 'UTC')}) AS participants,
-            countIf(e.mixed) AS mixed_count,
-            sum(b.buyer_gross) AS gross,
-            sum(b.buyer_refunds) AS refunded,
-            sum(b.buyer_net) AS net,
-            sum(toFloat64(b.buyer_net) * toFloat64(b.buyer_net)) AS net_squares,
-            sum(b.buyer_orders) AS kept_orders,
-            sum(toFloat64(b.buyer_orders) * toFloat64(b.buyer_orders)) AS order_squares,
-            sum(toFloat64(b.buyer_net) * toFloat64(b.buyer_orders)) AS net_order_products,
-            sum(b.buyer_capped) AS capped,
-            sum(b.buyer_foreign) AS other_currencies,
-            sum(b.buyer_unpriced) AS without_amount,
-            sum(b.buyer_overrefunded) AS refunds_above_orders,
-            sum(b.buyer_late_count) AS late_refunds,
-            sum(b.buyer_late) AS late_refund_amount
-        FROM `ab-entrants` AS e
-        LEFT JOIN `ab-buyers` AS b ON b.buyer_id = e.subject_id
+            `ab-e`.entry_variant AS variant_name,
+            countIf(NOT `ab-e`.mixed) AS assigned,
+            countIf(NOT `ab-e`.mixed AND `ab-e`.entered_at + toIntervalSecond({maturity:UInt32}) <= {as_of:DateTime64(3, 'UTC')}) AS participants,
+            countIf(`ab-e`.mixed) AS mixed_count,
+            countIf(`ab-b`.buyer_id = `ab-e`.subject_id) AS converted_count,
+            sum(`ab-b`.buyer_gross) AS gross,
+            sum(`ab-b`.buyer_refunds) AS refunded,
+            sum(`ab-b`.buyer_net) AS net,
+            sum(toFloat64(`ab-b`.buyer_net) * toFloat64(`ab-b`.buyer_net)) AS net_squares,
+            sum(`ab-b`.buyer_orders) AS kept_orders,
+            sum(toFloat64(`ab-b`.buyer_orders) * toFloat64(`ab-b`.buyer_orders)) AS order_squares,
+            sum(toFloat64(`ab-b`.buyer_net) * toFloat64(`ab-b`.buyer_orders)) AS net_order_products,
+            sum(`ab-b`.buyer_capped) AS capped,
+            sum(`ab-b`.buyer_foreign) AS other_currencies,
+            sum(`ab-b`.buyer_unpriced) AS without_amount,
+            sum(`ab-b`.buyer_overrefunded) AS refunds_above_orders,
+            sum(`ab-b`.buyer_late_count) AS late_refunds,
+            sum(`ab-b`.buyer_late) AS late_refund_amount
+        FROM `ab-entrants` AS `ab-e`
+        LEFT JOIN `ab-buyers` AS `ab-b` ON `ab-b`.buyer_id = `ab-e`.subject_id
         GROUP BY variant_name
         SQL;
 
@@ -262,7 +274,7 @@ final readonly class ResultsReader
         ?DateTimeImmutable $asOf = null,
     ): ConversionResults {
         $rows = $this->select(
-            sprintf(self::CONVERSIONS, $this->entrants(), $this->reached()),
+            sprintf(self::CONVERSIONS, $this->entrants(), sprintf(self::HAPPENED, $this->schema->conversions)),
             $this->parameters($experiment, $goal, $attributionWindow, $asOf),
         );
         $variants = [];
@@ -308,7 +320,7 @@ final readonly class ResultsReader
 
         $refundSeconds = $this->seconds($refundWindow);
         $rows = $this->select(
-            sprintf(self::REVENUE, $this->entrants(), $this->reached(), $this->schema->conversions, $this->schema->refunds),
+            sprintf(self::REVENUE, $this->entrants(), sprintf(self::REACHED, $this->schema->conversions), $this->schema->conversions, $this->schema->refunds),
             [
                 ...$this->parameters($experiment, $goal, $attributionWindow, $asOf),
                 'currency' => $this->text($currency),
@@ -325,6 +337,7 @@ final readonly class ResultsReader
                 variant: $variant,
                 assigned: (int) ($row['assigned'] ?? 0),
                 participants: (int) ($row['participants'] ?? 0),
+                converted: (int) ($row['converted_count'] ?? 0),
                 gross: (int) ($row['gross'] ?? 0),
                 refunds: (int) ($row['refunded'] ?? 0),
                 net: (int) ($row['net'] ?? 0),
@@ -357,11 +370,6 @@ final readonly class ResultsReader
             sprintf(self::ENTRANTS, self::ENTRANTS_NAME, $this->schema->exposures, ''),
             sprintf(self::ENTRANTS, self::ACTIVE_NAME, $this->schema->exposures, sprintf(self::WITH_CONVERSION, $this->schema->conversions)),
         ]);
-    }
-
-    private function reached(): string
-    {
-        return sprintf(self::REACHED, $this->schema->conversions);
     }
 
     /**

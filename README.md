@@ -124,6 +124,8 @@ $results->isSound();              // true
 
 | Field of a variant | Meaning |
 |---|---|
+| `assigned`, `participants` | As above; here both windows of a participant have closed |
+| `converted` | Participants who reached the goal, also when the order was refunded. A row of a table with people and money comes from this one report |
 | `gross`, `refunds` | Orders and what was returned of them, minor units |
 | `net` | `gross - refunds` of every participant, each cut down to the cap |
 | `orders` | Orders that were not refunded in full |
@@ -160,7 +162,12 @@ the test.
 | Fallback variant: targeting, experiment switched off | No: it shows the site as it was before the test |
 | Window still open | Only in `assigned` |
 | Conversion before the first exposure or after the window | No |
-| The same order or refund reported again with another time | Once, at the earliest of its times |
+| The same order or refund reported again with another time | Once, at the earliest of the times that were delivered |
+
+Repeat an event with the same time and the same content. With another time a verdict that
+was already shown may change: an earlier time takes an order out of the window or brings
+one into it, and a later repeat does not correct the amount. Of two different rows with
+the same time either may count.
 
 **One allocation, one report.** A change of weights, salt or targeting starts a new
 allocation, and the numbers start from zero. For the earlier one pass the earlier
@@ -207,7 +214,12 @@ and everything longer than your longest test with both windows.
 ### Size
 
 A report over 10 million exposures of 2 million participants took 1.6 s and 2.5 GiB of
-memory of the server, on 22 cores. The memory grows with the number of participants.
+memory of the server, on 22 cores. The memory grows with the number of participants and
+of events of the goal: a goal reached many times by everybody costs more than orders do.
+
+Sums are 64-bit integers: up to 9.2e18 minor units per variant. Leave
+`aggregate_functions_null_for_empty` of the server off, which is the default: the revenue
+report does not work with it.
 
 ## Security
 

@@ -20,7 +20,7 @@ composer require rasuvaeff/ab-testing-clickhouse
 - Money is integers in minor units, one currency per report.
 - Fix `capPerParticipant` before the start. `isSound() === false` means: find the cause first.
 - `refundWindow: Duration::zero()` is a preliminary sum, not for the decision: the results have `preliminary === true` and `verdict()` gives `NoDecisionYet` / `DataProblem` with `DataProblem::PreliminaryAmounts` in `$report->problems`.
-- Duplicated deliveries are counted once. An event reported again with another time counts at its earliest time, in both reports.
+- Duplicated deliveries are counted once. An event reported again with another time counts at the earliest delivered time, in both reports: repeat with the same time and content.
 - A goal is any text; values are escaped for the server by the reader.
 - Table names are free, `orders` or `refunds` too. A second set of tables in one database needs its own `migrationsTable`.
 - The `TestPlan` is stored when the test starts, with the weights it started with and without variants of weight 0. Do not rebuild it from the current `Experiment` at every look.
@@ -62,7 +62,7 @@ $revenue->preliminary;                     // bool: read with refundWindow of ze
 | `ConversionResults` | `variants` (name => `VariantConversions`), `mixed`, `verdict(TestPlan, string $metric): Report` |
 | `VariantConversions` | `variant`, `assigned`, `participants`, `converted` |
 | `RevenueResults` | `variants` (name => `VariantRevenue`), `mixed`, `otherCurrencies`, `withoutAmount`, `refundsAboveOrders`, `lateRefunds`, `lateRefundAmount`, `preliminary`, `isSound()`, `verdict(TestPlan, string $metric): Report` |
-| `VariantRevenue` | `variant`, `assigned`, `participants`, `gross`, `refunds`, `net`, `netSquares`, `orders`, `orderSquares`, `netOrderProducts`, `capped` |
+| `VariantRevenue` | `variant`, `assigned`, `participants`, `converted`, `gross`, `refunds`, `net`, `netSquares`, `orders`, `orderSquares`, `netOrderProducts`, `capped` |
 
 `AnalyticsSchema` constants: `EXPOSURE_COLUMNS`, `CONVERSION_COLUMNS`, `REFUND_COLUMNS`.
 

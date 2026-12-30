@@ -141,8 +141,8 @@ final class VerdictTest
     ): RevenueResults {
         return new RevenueResults(
             variants: [
-                'control' => new VariantRevenue('control', 10_400, 10_000, 2_100_000, 100_000, 2_000_000, 4.4e9, 990, 1_010.0, 2_050_000.0, 0),
-                'green' => new VariantRevenue('green', 10_300, 9_900, 3_000_000, 120_000, 2_880_000, 6.5e9, 1_390, 1_430.0, 2_950_000.0, 4),
+                'control' => new VariantRevenue('control', 10_400, 10_000, 1_000, 2_100_000, 100_000, 2_000_000, 4.4e9, 990, 1_010.0, 2_050_000.0, 0),
+                'green' => new VariantRevenue('green', 10_300, 9_900, 1_400, 3_000_000, 120_000, 2_880_000, 6.5e9, 1_390, 1_430.0, 2_950_000.0, 4),
             ],
             mixed: 0,
             otherCurrencies: $otherCurrencies,

@@ -281,7 +281,7 @@ final class ResultsReaderIntegrationTest
             return;
         }
 
-        foreach ([['entrants', 'conversions', 'refunds'], ['active', 'orders', 'buyers'], ['reached', 'converted', 'settled']] as $names) {
+        foreach ([['entrants', 'conversions', 'refunds'], ['active', 'orders', 'buyers'], ['reached', 'converted', 'settled'], ['e', 'c', 'r'], ['b', 'o', 'c']] as $names) {
             $this->schema = new AnalyticsSchema(...$names);
             $this->client = Server::fresh($this->schema);
 
@@ -317,7 +317,8 @@ final class ResultsReaderIntegrationTest
         $results = $this->revenue();
         ['control' => $control, 'green' => $green] = $results->variants;
 
-        Assert::same([$control->assigned, $control->participants], [2, 2]);
+        Assert::same([$control->assigned, $control->participants, $control->converted], [2, 2, 1]);
+        Assert::same($green->converted, 2);
         Assert::same([$control->gross, $control->refunds, $control->net, $control->orders], [1000, 0, 1000, 1]);
         Assert::same([$control->netSquares, $control->orderSquares, $control->netOrderProducts], [1_000_000.0, 1.0, 1000.0]);
         Assert::same([$green->gross, $green->refunds, $green->net, $green->orders], [2800, 0, 2800, 3]);
@@ -365,7 +366,8 @@ final class ResultsReaderIntegrationTest
         $green = $results->variants['green'];
 
         Assert::same([$green->gross, $green->refunds, $green->net], [2100, 1300, 800]);
-        // the order refunded in full is not an order
+        // the order refunded in full is not an order, and its buyer has bought all the same
+        Assert::same($green->converted, 3);
         Assert::same([$green->orders, $green->orderSquares], [2, 2.0]);
         Assert::same([$green->netSquares, $green->netOrderProducts], [340_000.0, 800.0]);
         Assert::true($results->isSound());
@@ -407,7 +409,7 @@ final class ResultsReaderIntegrationTest
         Assert::same([$green->assigned, $green->participants, $green->gross], [2, 1, 1000]);
         Assert::false($this->revenue()->preliminary);
         // a preliminary sum: no refunds, no waiting for them
-        $this->history->returned('order-1', 100, '+11 days');
+        $this->history->returned('order-1', 100, '+11 days')->returned('order-1', 30, '+10 days -1 msec', refund: 'clock that is behind');
         $preliminary = $this->reader()->revenue(
             experiment: $this->experiment,
             goal: 'purchase',
@@ -419,6 +421,7 @@ final class ResultsReaderIntegrationTest
         $green = $preliminary->variants['green'];
 
         Assert::same([$green->participants, $green->gross, $green->refunds], [2, 6000, 0]);
+        Assert::same([$preliminary->lateRefunds, $preliminary->lateRefundAmount], [2, 130]);
         Assert::true($preliminary->preliminary);
     }
 

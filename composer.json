@@ -24,6 +24,7 @@
     },
     "require": {
         "php": "8.3 - 8.6",
+        "php-64bit": "*",
         "psr/log": "^3.0",
         "rasuvaeff/ab-testing": "^0.1",
         "rasuvaeff/ab-testing-stats": "^0.1",

@@ -97,6 +97,32 @@ final class VerdictTest
         Assert::true(self::revenue()->isSound());
     }
 
+    /**
+     * Read without a refund window, the same numbers that make green better give no decision: what
+     * comes back is not taken off yet.
+     */
+    public function aPreliminarySumGivesNoVerdict(): void
+    {
+        $results = self::revenue(preliminary: true);
+        $report = $results->verdict(self::plan(), 'net_revenue');
+        $green = $report->comparisons['green'];
+
+        Assert::true($results->isSound());
+        Assert::same($report->problems, [DataProblem::PreliminaryAmounts]);
+        Assert::same([$green->outcome, $green->reason], [Outcome::NoDecisionYet, NoDecisionReason::DataProblem]);
+        Assert::null($green->difference);
+        Assert::same($report->betterThanControl(), []);
+        // the sums are still there to be watched
+        Assert::same($report->revenue['green']->net, 2_880_000);
+    }
+
+    public function aPreliminarySumWithMistakesNamesBoth(): void
+    {
+        $report = self::revenue(otherCurrencies: 1, refundsAboveOrders: 1, preliminary: true)->verdict(self::plan(), 'net_revenue');
+
+        Assert::same($report->problems, [DataProblem::MixedCurrencies, DataProblem::RefundsAboveOrders, DataProblem::PreliminaryAmounts]);
+    }
+
     private static function plan(): TestPlan
     {
         return new TestPlan(
@@ -107,8 +133,12 @@ final class VerdictTest
         );
     }
 
-    private static function revenue(int $otherCurrencies = 0, int $withoutAmount = 0, int $refundsAboveOrders = 0): RevenueResults
-    {
+    private static function revenue(
+        int $otherCurrencies = 0,
+        int $withoutAmount = 0,
+        int $refundsAboveOrders = 0,
+        bool $preliminary = false,
+    ): RevenueResults {
         return new RevenueResults(
             variants: [
                 'control' => new VariantRevenue('control', 10_400, 10_000, 2_100_000, 100_000, 2_000_000, 4.4e9, 990, 1_010.0, 2_050_000.0, 0),
@@ -120,6 +150,7 @@ final class VerdictTest
             refundsAboveOrders: $refundsAboveOrders,
             lateRefunds: 2,
             lateRefundAmount: 500,
+            preliminary: $preliminary,
         );
     }
 }

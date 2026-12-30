@@ -57,11 +57,21 @@ $drop = static function () use ($client, $tables): void {
 $drop();
 (new SchemaMigrations($client, $schema, migrationsTable: '_ab_example_migrations'))->apply();
 
-// 1. The site: events go to a queue, the worker sends them to ClickHouse.
+// 1. Before the start: the plan, stored with the test. Its weights are the ones the test
+// starts with; at a later look it comes from the storage, not from the current definition.
+$weights = ['control' => 50, 'green' => 50];
+$plan = new TestPlan(
+    control: 'control',
+    weights: $weights,
+    plannedParticipants: 300,
+    decidingMetrics: ['purchase', 'net_revenue'],
+);
+
+// 2. The site: events go to a queue, the worker sends them to ClickHouse.
 $storage = new InMemoryStorage();
 $abTesting = new AbTesting(
     experiments: new ConfigExperimentProvider([
-        'checkout' => ['variants' => ['control' => 50, 'green' => 50], 'fallbackVariant' => 'control'],
+        'checkout' => ['variants' => $weights, 'fallbackVariant' => 'control'],
     ]),
     tracker: new OutboxTracker(new Outbox($storage, new SystemClock())),
 );
@@ -91,7 +101,7 @@ $exporter = new ClickHouseOutboxExporter(
 );
 printf("%d events delivered\n", $exporter->exportOrFail()->published);
 
-// 2. The numbers, as they will be when all the windows have closed.
+// 3. The numbers, as they will be when all the windows have closed.
 $experiment = $abTesting->experiments()->get('checkout');
 $reader = new ResultsReader($client, $schema);
 $week = Duration::days(7);
@@ -107,13 +117,7 @@ $revenue = $reader->revenue(
     asOf: $asOf,
 );
 
-// 3. The verdict. The plan is made before the start and stored with the test.
-$plan = new TestPlan(
-    control: 'control',
-    weights: $experiment->variants,
-    plannedParticipants: 300,
-    decidingMetrics: ['purchase', 'net_revenue'],
-);
+// 4. The verdict.
 $byConversion = $conversions->verdict($plan, 'purchase');
 $byRevenue = $revenue->verdict($plan, 'net_revenue');
 
@@ -128,9 +132,16 @@ foreach ($conversions->variants as $variant => $row) {
 }
 
 $say = static function (string $metric, Report $report): void {
-    printf("%s: green is %s\n", $metric, $report->comparisons['green']->outcome->value);
+    $green = $report->comparisons['green'];
+    $why = [$green->reason?->value, ...array_column($report->problems, 'value')];
+    printf("%s: green is %s%s\n", $metric, $green->outcome->value, $green->reason === null ? '' : ' (' . implode(', ', $why) . ')');
 };
 $say('Conversion', $byConversion);
 $say('Net revenue', $byRevenue);
+
+// 5. A sum for watching: without a refund window nothing is taken off, and nothing is decided.
+$preliminary = $reader->revenue($experiment, 'purchase', 'EUR', $week, Duration::zero(), 50_000, $asOf);
+printf("Before refunds: green has net %.2f EUR\n", $preliminary->variants['green']->net / 100);
+$say('Net revenue before refunds', $preliminary->verdict($plan, 'net_revenue'));
 
 $drop();

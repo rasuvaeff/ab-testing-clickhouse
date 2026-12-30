@@ -19,8 +19,11 @@ composer require rasuvaeff/ab-testing-clickhouse
 - `assigned` goes to the check of the split, `participants` (closed windows) to the comparison.
 - Money is integers in minor units, one currency per report.
 - Fix `capPerParticipant` before the start. `isSound() === false` means: find the cause first.
-- `refundWindow: Duration::zero()` is a preliminary sum, not for the decision.
-- Duplicated deliveries are counted once.
+- `refundWindow: Duration::zero()` is a preliminary sum, not for the decision: the results have `preliminary === true` and `verdict()` gives `NoDecisionYet` / `DataProblem` with `DataProblem::PreliminaryAmounts` in `$report->problems`.
+- Duplicated deliveries are counted once. An event reported again with another time counts at its earliest time, in both reports.
+- A goal is any text; values are escaped for the server by the reader.
+- Table names are free, `orders` or `refunds` too. A second set of tables in one database needs its own `migrationsTable`.
+- The `TestPlan` is stored when the test starts, with the weights it started with and without variants of weight 0. Do not rebuild it from the current `Experiment` at every look.
 
 ## API
 
@@ -46,17 +49,19 @@ $revenue = $reader->revenue(
     capPerParticipant: 100_000, asOf: null,
 ); // RevenueResults
 
-// the plan is made before the start and does not change
-$plan = new TestPlan(control: 'control', weights: $experiment->variants, plannedParticipants: 20_000, decidingMetrics: ['purchase', 'net_revenue']);
+// the plan is made before the start, stored with the test and does not change; its weights are those the test
+// started with, without variants of weight 0 (array_filter($experiment->variants) at the start)
+$plan = new TestPlan(control: 'control', weights: ['control' => 1, 'green' => 1], plannedParticipants: 20_000, decidingMetrics: ['purchase', 'net_revenue']);
 $conversions->verdict($plan, 'purchase');  // Rasuvaeff\AbTesting\Stats\Report
-$revenue->verdict($plan, 'net_revenue');   // Report; amounts that are not sound give no verdict
+$revenue->verdict($plan, 'net_revenue');   // Report; amounts that are not sound and a preliminary sum give no verdict
+$revenue->preliminary;                     // bool: read with refundWindow of zero
 ```
 
 | Class | Fields |
 |---|---|
 | `ConversionResults` | `variants` (name => `VariantConversions`), `mixed`, `verdict(TestPlan, string $metric): Report` |
 | `VariantConversions` | `variant`, `assigned`, `participants`, `converted` |
-| `RevenueResults` | `variants` (name => `VariantRevenue`), `mixed`, `otherCurrencies`, `withoutAmount`, `refundsAboveOrders`, `lateRefunds`, `lateRefundAmount`, `isSound()`, `verdict(TestPlan, string $metric): Report` |
+| `RevenueResults` | `variants` (name => `VariantRevenue`), `mixed`, `otherCurrencies`, `withoutAmount`, `refundsAboveOrders`, `lateRefunds`, `lateRefundAmount`, `preliminary`, `isSound()`, `verdict(TestPlan, string $metric): Report` |
 | `VariantRevenue` | `variant`, `assigned`, `participants`, `gross`, `refunds`, `net`, `netSquares`, `orders`, `orderSquares`, `netOrderProducts`, `capped` |
 
 `AnalyticsSchema` constants: `EXPOSURE_COLUMNS`, `CONVERSION_COLUMNS`, `REFUND_COLUMNS`.

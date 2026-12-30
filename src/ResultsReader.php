@@ -31,6 +31,8 @@ use SimPod\ClickHouseClient\Format\JsonEachRow;
  *   window. A participant whose window is still open is only in `assigned`:
  *   otherwise the latest ones would look like those who did not buy.
  * - An event delivered twice counts once, whatever the server has merged so far.
+ *   Reported again with another time, it counts at the earliest one: what the
+ *   application said first, in whatever order the rows arrived.
  *
  * Only reads, and works for a read-only user of the server.
  *
@@ -39,6 +41,21 @@ use SimPod\ClickHouseClient\Format\JsonEachRow;
 final readonly class ResultsReader
 {
     private const string TIME_FORMAT = 'Y-m-d H:i:s.v';
+
+    /**
+     * The server reads a parameter of the type String as escaped text. Sent as it is,
+     * a goal with a backslash is another goal, and a tab or a line feed is refused.
+     */
+    private const array ESCAPES = ['\\' => '\\\\', "\t" => '\t', "\n" => '\n', "\r" => '\r', "\0" => '\0'];
+
+    /**
+     * Names inside a query are quoted and have a hyphen, which no name of a table in
+     * {@see AnalyticsSchema} may have: a table called `orders` is not taken for a
+     * part of the query.
+     */
+    private const string ENTRANTS_NAME = '`ab-entrants`';
+
+    private const string ACTIVE_NAME = '`ab-active`';
 
     /**
      * Fallback exposures are left out before anything else. The first of the rest
@@ -82,70 +99,78 @@ final readonly class ResultsReader
         )
         SQL;
 
+    /**
+     * One row for every event of the goal, for both reports. The rows of one event are
+     * put together by `event_id`, and the one with the earliest time wins: neither the
+     * order of delivery nor a merge on the server changes it. Rows of the same time are
+     * taken for equal. `argMin` takes a tuple, because it skips a NULL that stands alone.
+     */
+    private const string REACHED = <<<'SQL'
+        `ab-reached` AS (
+            SELECT
+                event_id AS order_id,
+                argMin((subject_id, conversion_key, occurred_at, value_minor, currency), occurred_at) AS earliest,
+                earliest.1 AS order_subject,
+                earliest.2 AS order_key,
+                earliest.3 AS ordered_at,
+                earliest.4 AS amount,
+                earliest.5 AS order_currency
+            FROM %1$s
+            WHERE experiment = {experiment:String} AND goal = {goal:String}
+            GROUP BY event_id
+        )
+        SQL;
+
     private const string CONVERSIONS = <<<'SQL'
         WITH %1$s,
-        converted AS (
-            SELECT DISTINCT c.subject_id AS converted_id
-            FROM %2$s AS c
-            INNER JOIN active AS e ON e.subject_id = c.subject_id
-            WHERE c.experiment = {experiment:String}
-                AND c.goal = {goal:String}
-                AND c.occurred_at >= e.entered_at
-                AND c.occurred_at < e.entered_at + toIntervalSecond({attribution:UInt32})
+        %2$s,
+        `ab-converted` AS (
+            SELECT DISTINCT c.order_subject AS converted_id
+            FROM `ab-reached` AS c
+            INNER JOIN `ab-active` AS e ON e.subject_id = c.order_subject
+            WHERE c.ordered_at >= e.entered_at
+                AND c.ordered_at < e.entered_at + toIntervalSecond({attribution:UInt32})
         )
         SELECT
             entry_variant AS variant_name,
             countIf(NOT mixed) AS assigned,
             countIf(NOT mixed AND closed) AS participants,
-            countIf(NOT mixed AND closed AND subject_id IN (SELECT converted_id FROM converted)) AS converted_count,
+            countIf(NOT mixed AND closed AND subject_id IN (SELECT converted_id FROM `ab-converted`)) AS converted_count,
             countIf(mixed) AS mixed_count
         FROM (
             SELECT
                 *,
                 entered_at + toIntervalSecond({attribution:UInt32}) <= {as_of:DateTime64(3, 'UTC')} AS closed
-            FROM entrants
+            FROM `ab-entrants`
         )
         GROUP BY variant_name
         SQL;
 
     /**
      * From events to orders, from orders to participants, from participants to
-     * variants. The rows of one event are put together by `event_id`, the last
-     * delivered one wins; `argMax` takes a tuple, because it skips a NULL that
-     * stands alone. Every `ifNull` is there for a server where `join_use_nulls`
-     * is on.
+     * variants. A refund reported twice is put together like a conversion: by
+     * `event_id`, the earliest time wins. Every `ifNull` is there for a server where
+     * `join_use_nulls` is on.
      */
     private const string REVENUE = <<<'SQL'
         WITH %1$s,
-        conversions AS (
-            SELECT
-                event_id AS order_id,
-                argMax((subject_id, conversion_key, occurred_at, value_minor, currency), ingested_at) AS latest,
-                latest.1 AS order_subject,
-                latest.2 AS order_key,
-                latest.3 AS ordered_at,
-                latest.4 AS amount,
-                latest.5 AS order_currency
-            FROM %2$s
-            WHERE experiment = {experiment:String} AND goal = {goal:String}
-            GROUP BY event_id
-        ),
-        refunds AS (
+        %2$s,
+        `ab-refunds` AS (
             SELECT
                 event_id AS refund_id,
-                argMax((conversion_key, occurred_at, value_minor, currency), ingested_at) AS latest,
-                latest.1 AS refund_key,
-                latest.2 AS refunded_at,
-                latest.3 AS refund_amount,
-                latest.4 AS refund_currency
-            FROM %3$s
+                argMin((conversion_key, occurred_at, value_minor, currency), occurred_at) AS earliest,
+                earliest.1 AS refund_key,
+                earliest.2 AS refunded_at,
+                earliest.3 AS refund_amount,
+                earliest.4 AS refund_currency
+            FROM %4$s
             WHERE occurred_at < {as_of:DateTime64(3, 'UTC')}
                 AND conversion_key IN (
-                    SELECT conversion_key FROM %2$s WHERE experiment = {experiment:String} AND goal = {goal:String}
+                    SELECT conversion_key FROM %3$s WHERE experiment = {experiment:String} AND goal = {goal:String}
                 )
             GROUP BY event_id
         ),
-        orders AS (
+        `ab-orders` AS (
             SELECT
                 c.order_id AS order_id,
                 e.subject_id AS buyer_id,
@@ -154,14 +179,14 @@ final readonly class ResultsReader
                 ifNull(c.amount, 0) AS price,
                 c.amount IS NULL AS unpriced,
                 NOT unpriced AND c.order_currency != {currency:String} AS foreign_currency
-            FROM conversions AS c
-            INNER JOIN active AS e ON e.subject_id = c.order_subject
+            FROM `ab-reached` AS c
+            INNER JOIN `ab-active` AS e ON e.subject_id = c.order_subject
             WHERE NOT e.mixed
                 AND e.entered_at + toIntervalSecond({maturity:UInt32}) <= {as_of:DateTime64(3, 'UTC')}
                 AND c.ordered_at >= e.entered_at
                 AND c.ordered_at < e.entered_at + toIntervalSecond({attribution:UInt32})
         ),
-        settled AS (
+        `ab-settled` AS (
             SELECT
                 o.order_id AS settled_id,
                 any(o.buyer_id) AS settled_buyer,
@@ -173,11 +198,11 @@ final readonly class ResultsReader
                 ifNull(sumIf(r.refund_amount, r.refunded_at >= o.ordered_at + toIntervalSecond({refund:UInt32})), 0) AS late,
                 countIf(r.refunded_at >= o.ordered_at + toIntervalSecond({refund:UInt32})) AS late_count,
                 countIf(r.refund_key = o.order_key AND r.refund_currency != {currency:String}) AS foreign_refunds
-            FROM orders AS o
-            LEFT JOIN refunds AS r ON r.refund_key = o.order_key
+            FROM `ab-orders` AS o
+            LEFT JOIN `ab-refunds` AS r ON r.refund_key = o.order_key
             GROUP BY o.order_id
         ),
-        buyers AS (
+        `ab-buyers` AS (
             SELECT
                 settled_buyer AS buyer_id,
                 sumIf(settled_price, counted) AS buyer_gross,
@@ -190,7 +215,7 @@ final readonly class ResultsReader
                 countIf(counted AND (foreign_refunds > 0 OR refund + late > settled_price)) AS buyer_overrefunded,
                 sumIf(late_count, counted) AS buyer_late_count,
                 sumIf(late, counted) AS buyer_late
-            FROM settled
+            FROM `ab-settled`
             GROUP BY settled_buyer
         )
         SELECT
@@ -211,8 +236,8 @@ final readonly class ResultsReader
             sum(b.buyer_overrefunded) AS refunds_above_orders,
             sum(b.buyer_late_count) AS late_refunds,
             sum(b.buyer_late) AS late_refund_amount
-        FROM entrants AS e
-        LEFT JOIN buyers AS b ON b.buyer_id = e.subject_id
+        FROM `ab-entrants` AS e
+        LEFT JOIN `ab-buyers` AS b ON b.buyer_id = e.subject_id
         GROUP BY variant_name
         SQL;
 
@@ -237,7 +262,7 @@ final readonly class ResultsReader
         ?DateTimeImmutable $asOf = null,
     ): ConversionResults {
         $rows = $this->select(
-            sprintf(self::CONVERSIONS, $this->entrants(), $this->schema->conversions),
+            sprintf(self::CONVERSIONS, $this->entrants(), $this->reached()),
             $this->parameters($experiment, $goal, $attributionWindow, $asOf),
         );
         $variants = [];
@@ -261,8 +286,9 @@ final readonly class ResultsReader
      * order may still come back, and every participant is given the same time.
      *
      * @param string $currency ISO 4217; orders in another one are counted apart
-     * @param Duration $refundWindow how long after the order a refund is still taken off. Zero counts
-     *     no refunds: that is a preliminary sum
+     * @param Duration $refundWindow how long after the order a refund is still taken off. Zero, or less
+     *     than a second, counts no refunds: that is a preliminary sum, the results say so and give
+     *     no verdict
      * @param ?int $capPerParticipant minor units; a larger net revenue of one participant is cut down to
      *     it, so that a single wholesale order does not decide the test. Fix it before the start
      * @param ?DateTimeImmutable $asOf see {@see conversions()}
@@ -282,10 +308,10 @@ final readonly class ResultsReader
 
         $refundSeconds = $this->seconds($refundWindow);
         $rows = $this->select(
-            sprintf(self::REVENUE, $this->entrants(), $this->schema->conversions, $this->schema->refunds),
+            sprintf(self::REVENUE, $this->entrants(), $this->reached(), $this->schema->conversions, $this->schema->refunds),
             [
                 ...$this->parameters($experiment, $goal, $attributionWindow, $asOf),
-                'currency' => $currency,
+                'currency' => $this->text($currency),
                 'refund' => $refundSeconds,
                 'maturity' => $this->seconds($attributionWindow) + $refundSeconds,
                 'cap' => $capPerParticipant ?? PHP_INT_MAX,
@@ -318,18 +344,24 @@ final readonly class ResultsReader
             refundsAboveOrders: $this->total($rows, 'refunds_above_orders'),
             lateRefunds: $this->total($rows, 'late_refunds'),
             lateRefundAmount: $this->total($rows, 'late_refund_amount'),
+            preliminary: $refundSeconds === 0,
         );
     }
 
     /**
-     * `entrants` is everyone, `active` those of them who have reached the goal at any time.
+     * The first is everyone, the second those of them who have reached the goal at any time.
      */
     private function entrants(): string
     {
         return implode(",\n", [
-            sprintf(self::ENTRANTS, 'entrants', $this->schema->exposures, ''),
-            sprintf(self::ENTRANTS, 'active', $this->schema->exposures, sprintf(self::WITH_CONVERSION, $this->schema->conversions)),
+            sprintf(self::ENTRANTS, self::ENTRANTS_NAME, $this->schema->exposures, ''),
+            sprintf(self::ENTRANTS, self::ACTIVE_NAME, $this->schema->exposures, sprintf(self::WITH_CONVERSION, $this->schema->conversions)),
         ]);
+    }
+
+    private function reached(): string
+    {
+        return sprintf(self::REACHED, $this->schema->conversions);
     }
 
     /**
@@ -348,12 +380,20 @@ final readonly class ResultsReader
         }
 
         return [
-            'experiment' => $experiment->name,
-            'allocation' => $experiment->allocationId,
-            'goal' => $goal,
+            'experiment' => $this->text($experiment->name),
+            'allocation' => $this->text($experiment->allocationId),
+            'goal' => $this->text($goal),
             'attribution' => $seconds,
             'as_of' => ($asOf ?? new DateTimeImmutable())->setTimezone(new DateTimeZone('UTC'))->format(self::TIME_FORMAT),
         ];
+    }
+
+    /**
+     * A value of the type String as the server expects it, see {@see self::ESCAPES}.
+     */
+    private function text(string $value): string
+    {
+        return strtr($value, self::ESCAPES);
     }
 
     private function seconds(Duration $duration): int

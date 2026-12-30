@@ -2,7 +2,7 @@
 
 | Script | Shows | Needs server? |
 |---|---|---|
-| `verdict.php` | The whole way: tables, events through a queue, the numbers of a test, the verdict of `rasuvaeff/ab-testing-stats` | Yes, ClickHouse |
+| `verdict.php` | The whole way: a plan made before the start, tables, events through a queue, the numbers of a test, the verdict of `rasuvaeff/ab-testing-stats`, and a preliminary sum that gives none | Yes, ClickHouse |
 
 Run from the package root after `composer install`:
 

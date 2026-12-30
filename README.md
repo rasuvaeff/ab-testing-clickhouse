@@ -47,6 +47,13 @@ $schema = new AnalyticsSchema(); // ab_exposures, ab_conversions, ab_refunds
 `ClickHouseClientFactory` of the toolkit. What has been applied is remembered in the
 table `_ab_testing_migrations`, and a second call does nothing. The constructor takes
 other names: `new AnalyticsSchema('shop.exposures', 'shop.conversions', 'shop.refunds')`.
+Any name of a table will do, `orders` or `refunds` as well: a report does not take it for
+a part of its own query.
+
+A second set of tables needs a migrations table of its own:
+`new SchemaMigrations($client, $schema, migrationsTable: '_shop_migrations')`. What is
+applied is remembered together with the names of the tables, so with one migrations table
+for two sets the second `apply()` stops with "was changed after it was applied".
 
 The columns are the fields of the
 [contract](https://github.com/rasuvaeff/ab-testing/blob/master/docs/contract-v1.md)
@@ -66,7 +73,9 @@ $router = new MapClickHouseMessageRouter([...$schema->routes(), ...$otherRoutes]
 ```
 
 An event may be delivered twice. The report counts it once, whether or not the server
-has merged the rows.
+has merged the rows. Reported again with another time, as `convert()` called once more
+for the same order without `occurredAt` does, it counts at the earliest of its times, in
+both reports and in whatever order the rows arrived.
 
 ### Conversions
 
@@ -91,6 +100,7 @@ $results->variants['green']->converted;    // 402
 | `converted` | Participants who reached the goal in their window |
 
 `$results->mixed` is how many subjects saw two variants. They are not counted in any.
+A goal is any text: a backslash, a tab or a quote in it is found as it was recorded.
 
 `asOf` gives the report as it was at a moment. When events are delivered with a delay,
 pass a moment before it: a window that has just closed may still lack its last
@@ -125,12 +135,15 @@ $results->isSound();              // true
 | `otherCurrencies`, `withoutAmount` | Orders left out: another currency, or no amount |
 | `refundsAboveOrders` | Orders with more returned than paid, or returned in another currency |
 | `lateRefunds`, `lateRefundAmount` | Refunds after the window. They are not taken off: not every order has had the time for them |
+| `preliminary` | The sum was read without a refund window, see below |
 
 `isSound()` is false when one of the first three is not zero. Find the cause before
 you look at the winner.
 
 A participant is counted when both windows have closed. `refundWindow: Duration::zero()`
 waits for no refunds and takes none off: good for watching a test, not for the decision.
+Such results have `preliminary === true`, and their `verdict()` gives no decision: a
+variant that sells more and gets more of it back would be called better.
 
 **The cap.** One wholesale order outweighs a thousand usual ones, and without a cap a
 comparison of revenue is wrong more often than declared. Choose it before the start,
@@ -147,6 +160,7 @@ the test.
 | Fallback variant: targeting, experiment switched off | No: it shows the site as it was before the test |
 | Window still open | Only in `assigned` |
 | Conversion before the first exposure or after the window | No |
+| The same order or refund reported again with another time | Once, at the earliest of its times |
 
 **One allocation, one report.** A change of weights, salt or targeting starts a new
 allocation, and the numbers start from zero. For the earlier one pass the earlier
@@ -158,9 +172,10 @@ variant after the change, and is then a participant of both reports.
 ```php
 use Rasuvaeff\AbTesting\Stats\TestPlan;
 
+// stored when the test started; the weights are those it started with
 $plan = new TestPlan(
     control: 'control',
-    weights: $experiment->variants,
+    weights: ['control' => 1, 'green' => 1],
     plannedParticipants: 20_000,
     decidingMetrics: ['purchase', 'net_revenue'],
 );
@@ -170,10 +185,16 @@ $revenue->verdict($plan, 'net_revenue')->comparisons['green']->outcome;
 // BetterThanControl, WorseThanControl, NoDecisionYet or SampleRatioMismatch
 ```
 
-`$conversions` and `$revenue` are the two reports above. The plan is made before the start
-and does not change; how to size it and how to read the answer is described in
-`rasuvaeff/ab-testing-stats`. Amounts that are not sound give `NoDecisionYet` with the
-reason `DataProblem`. The whole way from an event to a verdict:
+`$conversions` and `$revenue` are the two reports above. The plan is made before the start,
+stored with the test and does not change; how to size it and how to read the answer is
+described in `rasuvaeff/ab-testing-stats`. Its weights are those of the allocation the
+reports are read for, without the variants of weight 0: `array_filter($experiment->variants)`
+at the start. Do not build the plan from the current definition at every look: a change
+of weights starts a new allocation, and that is a new test with a new plan.
+
+Amounts that are not sound give `NoDecisionYet` with the reason `DataProblem`, and so does
+a preliminary sum; `$report->problems` says which: `MixedCurrencies`, `MissingAmounts`,
+`RefundsAboveOrders` or `PreliminaryAmounts`. The whole way from an event to a verdict:
 [examples/verdict.php](examples/verdict.php).
 
 ### Retention
@@ -190,8 +211,8 @@ memory of the server, on 22 cores. The memory grows with the number of participa
 
 ## Security
 
-- Values go to the server as bound parameters. Names of tables are checked in
-  `AnalyticsSchema`.
+- Values go to the server as bound parameters, text escaped the way the server reads
+  it. Names of tables are checked in `AnalyticsSchema`.
 - `ResultsReader` only reads: give reports a user with `readonly = 1`.
 - `SchemaMigrations` creates tables: run it on deploy, not from a page.
 - `subject_id` is stored as it is. Use internal ids. To erase one person's events:

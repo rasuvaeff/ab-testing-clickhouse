@@ -22,5 +22,7 @@ CREATE TABLE IF NOT EXISTS {{conversions}}
 ENGINE = ReplacingMergeTree(ingested_at)
 PARTITION BY toYYYYMM(occurred_at)
 -- No allocation here: an order reported again after a change of weights has the
--- same event id and another allocation, and must still collapse.
-ORDER BY (experiment, goal, event_id)
+-- same event id and another allocation, and must still collapse. The time closes
+-- the key: reported again with another time, the order keeps both rows, and the
+-- report takes the first, whatever was delivered last.
+ORDER BY (experiment, goal, event_id, occurred_at)

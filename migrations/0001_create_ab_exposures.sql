@@ -18,4 +18,6 @@ CREATE TABLE IF NOT EXISTS {{exposures}}
 )
 ENGINE = ReplacingMergeTree(ingested_at)
 PARTITION BY toYYYYMM(occurred_at)
-ORDER BY (experiment, allocation_id, event_id)
+-- The time closes the key: a merge puts together rows that are equal, and an event
+-- reported again with another time keeps both, so that the report can take the first.
+ORDER BY (experiment, allocation_id, event_id, occurred_at)

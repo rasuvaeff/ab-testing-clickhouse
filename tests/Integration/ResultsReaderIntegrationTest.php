@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Rasuvaeff\AbTesting\ClickHouse\Tests\Integration;
 
+use Rasuvaeff\AbTesting\ClickHouse\AnalyticsSchema;
 use Rasuvaeff\AbTesting\ClickHouse\ConversionResults;
 use Rasuvaeff\AbTesting\ClickHouse\ResultsReader;
 use Rasuvaeff\AbTesting\ClickHouse\RevenueResults;
@@ -34,10 +35,13 @@ final class ResultsReaderIntegrationTest
 
     private History $history;
 
+    private AnalyticsSchema $schema;
+
     #[BeforeTest]
     public function setUp(): void
     {
         $this->experiment = new Experiment('checkout', ['control' => 1, 'green' => 1], 'control');
+        $this->schema = new AnalyticsSchema();
 
         if (Server::isConfigured()) {
             $this->client = Server::fresh();
@@ -183,6 +187,119 @@ final class ResultsReaderIntegrationTest
         Assert::same($this->conversions('+60 days')->variants['green']->converted, 1);
     }
 
+    /**
+     * The same event with another time: `convert()` called again for an order takes the time of the
+     * call. The earliest time is the event, in both reports, in whatever order the rows came and
+     * whether or not the server has merged them.
+     */
+    public function anEventReportedAgainCountsAtItsFirstTime(): void
+    {
+        if (!Server::isConfigured()) {
+            return;
+        }
+
+        $this->history
+            // in the window first, after it again: the later row is delivered first
+            ->saw('kept', 'green')
+            ->bought('kept', '+8 days', order: 'order-1', amount: 5000)
+            ->bought('kept', '+6 days', order: 'order-1', amount: 1000)
+            // before the exposure first, in the window again
+            ->saw('too early', 'green', '+1 day')
+            ->bought('too early', '+12 hours', order: 'order-2', amount: 300)
+            ->bought('too early', '+2 days', order: 'order-2', amount: 300)
+            // a refund in its window first, after it again
+            ->saw('returned', 'green')
+            ->bought('returned', order: 'order-3', amount: 700)
+            ->returned('order-3', 200, '+20 days')
+            ->returned('order-3', 200, '+2 days');
+
+        $read = fn(): array => [
+            $this->conversions('+60 days')->variants['green']->converted,
+            $this->revenue('+60 days')->variants['green']->gross,
+            $this->revenue('+60 days')->variants['green']->refunds,
+            $this->revenue('+60 days')->lateRefunds,
+        ];
+
+        Assert::same($read(), [2, 1700, 200, 0]);
+
+        foreach ([$this->schema->conversions, $this->schema->refunds] as $table) {
+            $this->client->executeQuery('SYSTEM START MERGES ' . $table);
+            $this->client->executeQuery('OPTIMIZE TABLE ' . $table . ' FINAL');
+        }
+
+        // every row has another time, and the server keeps them all
+        Assert::same(
+            Server::rows($this->client, 'SELECT toUInt8(count()) AS n, toUInt8(uniqExact(_partition_id)) AS p FROM ab_conversions'),
+            [['n' => 5, 'p' => 1]],
+        );
+        Assert::same($read(), [2, 1700, 200, 0]);
+    }
+
+    /**
+     * A goal is any text. The server reads a text parameter as escaped: a backslash would start
+     * an escape sequence, a tab or a line feed would end the value.
+     */
+    public function aGoalMayHaveAnyCharacters(): void
+    {
+        if (!Server::isConfigured()) {
+            return;
+        }
+
+        $goals = [
+            'paid\\trial',
+            'C:\\new\\table',
+            "tab\there",
+            "two\nlines",
+            "carriage\rreturn",
+            "it's \"quoted\" `twice`",
+            'ends with a backslash\\',
+            '\\N',
+            'покупка 🛒',
+            implode('', array_map(chr(...), range(0, 255))),
+        ];
+        $this->history->saw('a', 'green');
+
+        foreach ($goals as $number => $goal) {
+            $this->history->bought('a', order: 'order-' . $number, amount: 100 + $number, goal: $goal);
+        }
+
+        foreach ($goals as $number => $goal) {
+            Assert::same($this->conversions(goal: $goal)->variants['green']->converted, 1, bin2hex($goal));
+            Assert::same($this->revenue(goal: $goal)->variants['green']->gross, 100 + $number, bin2hex($goal));
+        }
+
+        // and nothing else matches: one goal written out as an escape sequence of another
+        Assert::same($this->conversions(goal: 'tab\there')->variants['green']->converted, 0);
+    }
+
+    /**
+     * The query names its parts so that no table can have their names.
+     */
+    public function tablesMayBeNamedLikeThePartsOfTheQuery(): void
+    {
+        if (!Server::isConfigured()) {
+            return;
+        }
+
+        foreach ([['entrants', 'conversions', 'refunds'], ['active', 'orders', 'buyers'], ['reached', 'converted', 'settled']] as $names) {
+            $this->schema = new AnalyticsSchema(...$names);
+            $this->client = Server::fresh($this->schema);
+
+            try {
+                (new History($this->client, $this->experiment, $this->schema))
+                    ->saw('a', 'green')->bought('a', order: 'order-1', amount: 1000)->returned('order-1', 300)
+                    ->saw('b', 'control');
+
+                $this->assertConversions(['control' => [1, 1, 0], 'green' => [1, 1, 1]]);
+                Assert::same($this->revenue()->variants['green']->net, 700);
+            } finally {
+                foreach ($names as $table) {
+                    $this->client->executeQuery('DROP TABLE IF EXISTS ' . $table);
+                }
+            }
+        }
+    }
+
     public function addsUpWhatParticipantsBrought(): void
     {
         if (!Server::isConfigured()) {
@@ -288,18 +405,21 @@ final class ResultsReaderIntegrationTest
         $green = $this->revenue()->variants['green'];
 
         Assert::same([$green->assigned, $green->participants, $green->gross], [2, 1, 1000]);
+        Assert::false($this->revenue()->preliminary);
         // a preliminary sum: no refunds, no waiting for them
         $this->history->returned('order-1', 100, '+11 days');
-        $green = $this->reader()->revenue(
+        $preliminary = $this->reader()->revenue(
             experiment: $this->experiment,
             goal: 'purchase',
             currency: 'EUR',
             attributionWindow: Duration::days(7),
             refundWindow: Duration::zero(),
             asOf: History::at('+30 days'),
-        )->variants['green'];
+        );
+        $green = $preliminary->variants['green'];
 
         Assert::same([$green->participants, $green->gross, $green->refunds], [2, 6000, 0]);
+        Assert::true($preliminary->preliminary);
     }
 
     public function anOrderInTwoExperimentsIsRefundedInBoth(): void
@@ -395,7 +515,7 @@ final class ResultsReaderIntegrationTest
 
     private function reader(): ResultsReader
     {
-        return new ResultsReader($this->client);
+        return new ResultsReader($this->client, $this->schema);
     }
 
     /**
@@ -415,21 +535,25 @@ final class ResultsReaderIntegrationTest
         return $results;
     }
 
-    private function conversions(string $asOf = '+30 days'): ConversionResults
+    private function conversions(string $asOf = '+30 days', string $goal = 'purchase'): ConversionResults
     {
         return $this->onBothServers(fn(ResultsReader $reader): ConversionResults => $reader->conversions(
             experiment: $this->experiment,
-            goal: 'purchase',
+            goal: $goal,
             attributionWindow: Duration::days(7),
             asOf: History::at($asOf),
         ));
     }
 
-    private function revenue(string $asOf = '+30 days', ?int $cap = null, ?Experiment $experiment = null): RevenueResults
-    {
+    private function revenue(
+        string $asOf = '+30 days',
+        ?int $cap = null,
+        ?Experiment $experiment = null,
+        string $goal = 'purchase',
+    ): RevenueResults {
         return $this->onBothServers(fn(ResultsReader $reader): RevenueResults => $reader->revenue(
             experiment: $experiment ?? $this->experiment,
-            goal: 'purchase',
+            goal: $goal,
             currency: 'EUR',
             attributionWindow: Duration::days(7),
             refundWindow: Duration::days(14),
@@ -452,7 +576,7 @@ final class ResultsReaderIntegrationTest
         $reportingUser = new FakeClient(fn(string $sql, array $params, Format $format): Output
             => $this->client->selectWithParams($sql, $params, $format, ['join_use_nulls' => 1, 'readonly' => 1]));
 
-        Assert::equals($read(new ResultsReader($reportingUser)), $results);
+        Assert::equals($read(new ResultsReader($reportingUser, $this->schema)), $results);
 
         return $results;
     }

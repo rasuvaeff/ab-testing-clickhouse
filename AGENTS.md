@@ -56,12 +56,28 @@ Integration tests need a server: `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOU
 
 - `migrations/` is append-only: the checksum of an applied file is compared, and a
   changed one stops the deploy. One statement per file. `retention/` is never applied
-  by the package: deleting events must not come with an upgrade.
+  by the package: deleting events must not come with an upgrade. The checksum is taken
+  with the names of the tables in the file, so a second `AnalyticsSchema` in one database
+  needs its own `migrationsTable`.
 - The columns are the fields of `EventSerializer`, in its order. A new field of the
   contract needs a migration, a constant in `AnalyticsSchema` and a new message type.
-- No `FINAL` and no `SETTINGS` in the queries: a user with `readonly = 1` may not change
-  a setting, and `FINAL` does not merge one event that has rows in two partitions.
-  Duplicates are put together by `event_id`.
+- No `FINAL` and no `SETTINGS` in the queries. `FINAL` is open to a `readonly = 1` user,
+  and with the defaults of 24.8 it does put together the rows of one event from two
+  partitions. But that depends on `do_not_merge_across_partitions_select_final`, a
+  setting of the server or of a profile: the query cannot rely on it, and a
+  `readonly = 1` user may not set it in a query. `FINAL` also keeps the row delivered
+  last, and the report needs the earliest time. So the rows of one event are put
+  together by `event_id` in the query itself.
+- **The earliest time of an event wins, in both reports**: `REACHED` is the one place for
+  conversions, the refunds follow it, exposures take `min`. It must not depend on the
+  order of delivery, so `ingested_at` is never read. The time closes the sorting key of
+  every table for the same reason: without it a merge keeps the row delivered last, and
+  the report changes when the server merges.
+- Text goes to the server through `text()`: a `String` parameter is read as escaped,
+  a backslash sent as it is turns `paid\trial` into another goal, a tab or a line feed
+  is refused.
+- Names of the parts of a query are quoted and have a hyphen (`` `ab-orders` ``), which
+  `AnalyticsSchema` refuses in a name of a table. A new part is named the same way.
 - Every `ifNull` in the SQL is for `join_use_nulls = 1`. The integration tests read
   every report twice, the second time with that setting and `readonly = 1`.
 - What is kept per subject is numbers. Check memory after a change of `ENTRANTS`:

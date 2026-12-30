@@ -10,7 +10,9 @@ use SimPod\ClickHouseClient\Client\ClickHouseClient;
 
 /**
  * Creates the tables. What is applied is remembered in a table of its own, so
- * the migrations of the application are not touched.
+ * the migrations of the application are not touched. It is remembered with the
+ * names of the tables in it: a second {@see AnalyticsSchema} needs a migrations
+ * table of its own, or its `apply()` stops as if a file had been changed.
  *
  * Call it from one deploy step. Templates in `retention/` are never applied here:
  * deleting events is your decision.

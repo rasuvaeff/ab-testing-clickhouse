@@ -12,7 +12,8 @@ use Rasuvaeff\AbTesting\Stats\TestPlan;
 
 /**
  * Three of the numbers are mistakes in the data: above zero, the amounts prove
- * nothing, see {@see isSound()}.
+ * nothing, see {@see isSound()}. A preliminary sum proves nothing either: refunds
+ * are not taken off it.
  *
  * @api
  */
@@ -27,6 +28,8 @@ final readonly class RevenueResults
      * @param int $refundsAboveOrders orders with refunds above the amount or in another currency
      * @param int $lateRefunds refunds that came after the refund window; not subtracted
      * @param int $lateRefundAmount their sum
+     * @param bool $preliminary read without a refund window: no refund is taken off and nobody was
+     *     waited for. For watching a test; {@see verdict()} gives no decision on it
      */
     public function __construct(
         public array $variants,
@@ -36,6 +39,7 @@ final readonly class RevenueResults
         public int $refundsAboveOrders,
         public int $lateRefunds,
         public int $lateRefundAmount,
+        public bool $preliminary,
     ) {}
 
     public function isSound(): bool
@@ -45,9 +49,12 @@ final readonly class RevenueResults
 
     /**
      * Whether a variant brings more than the control, or why it cannot be said
-     * yet. Amounts that are not sound give no verdict.
+     * yet. Amounts that are not sound give no verdict, and neither does a
+     * preliminary sum: a variant that sells more and gets more of it back would be
+     * called better. The comparison then has the reason `DataProblem`, and
+     * `Report::$problems` says which, `PreliminaryAmounts` among them.
      *
-     * @param TestPlan $plan made before the start, with the weights of the experiment
+     * @param TestPlan $plan made before the start, with the weights the test started with
      * @param string $metric name of the revenue among the deciding metrics of the plan
      */
     public function verdict(TestPlan $plan, string $metric): Report
@@ -72,11 +79,13 @@ final readonly class RevenueResults
         return (new TestAnalysis(plan: $plan, assigned: $assigned))->revenue(
             metric: $metric,
             variants: $data,
-            problems: $this->problems(),
+            problems: $this->preliminary ? [...$this->problems(), DataProblem::PreliminaryAmounts] : $this->problems(),
         );
     }
 
     /**
+     * Mistakes in the data. A preliminary sum is not one of them.
+     *
      * @return list<DataProblem>
      */
     private function problems(): array

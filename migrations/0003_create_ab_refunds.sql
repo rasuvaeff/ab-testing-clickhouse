@@ -10,4 +10,5 @@ CREATE TABLE IF NOT EXISTS {{refunds}}
 )
 ENGINE = ReplacingMergeTree(ingested_at)
 PARTITION BY toYYYYMM(occurred_at)
-ORDER BY (conversion_key, event_id)
+-- With the time, as in the conversions: a refund reported again with another time keeps both rows.
+ORDER BY (conversion_key, event_id, occurred_at)

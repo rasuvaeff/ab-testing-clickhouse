@@ -27,7 +27,7 @@ final readonly class ConversionResults
     /**
      * Whether a variant is better than the control, or why it cannot be said yet.
      *
-     * @param TestPlan $plan made before the start, with the weights of the experiment
+     * @param TestPlan $plan made before the start, with the weights the test started with
      * @param string $metric name of this goal among the deciding metrics of the plan
      */
     public function verdict(TestPlan $plan, string $metric): Report

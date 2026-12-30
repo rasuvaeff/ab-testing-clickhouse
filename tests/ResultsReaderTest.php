@@ -52,8 +52,103 @@ final class ResultsReaderTest
             'attribution' => 1_209_600,
             'as_of' => '2026-03-01 00:00:00.123',
         ]);
-        Assert::string($client->sql)->contains('entrants AS (')->contains('active AS (')->contains('FROM e')->contains('FROM c AS c');
+        Assert::string($client->sql)
+            ->contains('`ab-entrants` AS (')
+            ->contains('`ab-active` AS (')
+            ->contains("FROM e\n")
+            ->contains('SELECT subject_id FROM c WHERE')
+            ->contains("`ab-reached` AS (")
+            ->contains("FROM c\n");
         Assert::false(str_contains($client->sql, 'bound'));
+    }
+
+    /**
+     * The server reads a String parameter as escaped text: a backslash sent as it is starts an
+     * escape sequence, a tab or a line feed ends the value. What stays as it is needs no escape.
+     */
+    #[DataProvider('textProvider')]
+    public function escapesWhatTheServerWouldUnescape(string $value, string $sent): void
+    {
+        $client = FakeClient::answering([]);
+        (new ResultsReader($client))->revenue(
+            experiment: $this->experiment(),
+            goal: $value,
+            currency: $value,
+            attributionWindow: Duration::days(7),
+            refundWindow: Duration::days(14),
+        );
+
+        Assert::same($client->params['goal'], $sent);
+        Assert::same($client->params['currency'], $sent);
+    }
+
+    public static function textProvider(): iterable
+    {
+        yield 'backslash' => ['paid\\trial', 'paid\\\\trial'];
+        yield 'tab' => ["a\tb", 'a\tb'];
+        yield 'line feed' => ["a\nb", 'a\nb'];
+        yield 'carriage return' => ["a\rb", 'a\rb'];
+        yield 'zero byte' => ["a\0b", 'a\0b'];
+        yield 'an escape sequence written out is two characters, not one' => ['a\\nb', 'a\\\\nb'];
+        yield 'everything at once' => ["\\\t\n\r\0", '\\\\\t\n\r\0'];
+        yield 'quotes and other alphabets stay' => ["it's \"пок уп\" `x`", "it's \"пок уп\" `x`"];
+    }
+
+    /**
+     * A name of the experiment and an allocation id have nothing to escape, and are escaped all the same.
+     */
+    public function sendsEveryTextThroughTheSameEscape(): void
+    {
+        $client = FakeClient::answering([]);
+        $experiment = $this->experiment();
+        (new ResultsReader($client))->conversions($experiment, "a\\b\tc", Duration::days(1));
+
+        Assert::same(
+            array_diff_key($client->params, ['as_of' => true, 'attribution' => true]),
+            ['experiment' => 'checkout', 'allocation' => $experiment->allocationId, 'goal' => 'a\\\\b\tc'],
+        );
+    }
+
+    /**
+     * A table may be called `orders` or `refunds`. Every name the query gives to its own parts has a
+     * character that a name of a table may not have.
+     *
+     * @param Closure(ResultsReader, Experiment): mixed $read
+     */
+    #[DataProvider('queryProvider')]
+    public function namesItsPartsAsNoTableCanBeNamed(Closure $read, int $parts): void
+    {
+        $client = FakeClient::answering([]);
+        $read(new ResultsReader($client, new AnalyticsSchema('entrants', 'conversions', 'refunds')), $this->experiment());
+
+        Assert::same(preg_match_all('/(\S+) AS \($/m', $client->sql, $found), $parts);
+        $refused = 0;
+
+        foreach ($found[1] as $name) {
+            Assert::string($name)->contains('`ab-');
+
+            try {
+                new AnalyticsSchema(trim($name, '`'));
+            } catch (InvalidArgumentException) {
+                ++$refused;
+            }
+        }
+
+        Assert::same($refused, $parts);
+    }
+
+    public static function queryProvider(): iterable
+    {
+        yield 'conversions' => [
+            static fn(ResultsReader $reader, Experiment $experiment): mixed
+                => $reader->conversions($experiment, 'purchase', Duration::days(7)),
+            4,
+        ];
+        yield 'revenue' => [
+            static fn(ResultsReader $reader, Experiment $experiment): mixed
+                => $reader->revenue($experiment, 'purchase', 'EUR', Duration::days(7), Duration::days(14)),
+            7,
+        ];
     }
 
     public function asksForRevenueWithBoundValues(): void
@@ -80,7 +175,12 @@ final class ResultsReaderTest
                 'cap' => 1,
             ],
         );
-        Assert::string($client->sql)->contains('FROM e')->contains('FROM c')->contains('FROM r');
+        Assert::string($client->sql)
+            ->contains("FROM e\n")
+            ->contains("`ab-reached` AS (")
+            ->contains("FROM c\n")
+            ->contains('SELECT conversion_key FROM c WHERE')
+            ->contains("FROM r\n");
     }
 
     public function withoutACapNothingIsCutDown(): void
@@ -90,6 +190,23 @@ final class ResultsReaderTest
 
         Assert::same($client->params['cap'], PHP_INT_MAX);
         Assert::same($client->params['refund'], 0);
+    }
+
+    /**
+     * Without a refund window the sum is preliminary, and the results remember it.
+     */
+    #[DataProvider('refundWindowProvider')]
+    public function saysWhenTheSumIsPreliminary(Duration $refundWindow, bool $preliminary): void
+    {
+        Assert::same($this->revenue(FakeClient::answering([]), refundWindow: $refundWindow)->preliminary, $preliminary);
+    }
+
+    public static function refundWindowProvider(): iterable
+    {
+        yield 'no window' => [Duration::zero(), true];
+        yield 'less than a second is no window' => [Duration::millis(999), true];
+        yield 'a second' => [Duration::seconds(1), false];
+        yield 'two weeks' => [Duration::days(14), false];
     }
 
     public function theReportIsOfNowByDefault(): void
@@ -179,6 +296,7 @@ final class ResultsReaderTest
             refundsAboveOrders: 3,
             lateRefunds: 5,
             lateRefundAmount: 550,
+            preliminary: false,
         ));
     }
 
@@ -192,10 +310,10 @@ final class ResultsReaderTest
     {
         $results = static fn(int ...$counts): RevenueResults => new RevenueResults(...[
             'variants' => [], 'mixed' => 1, 'otherCurrencies' => 0, 'withoutAmount' => 0, 'refundsAboveOrders' => 0,
-            'lateRefunds' => 1, 'lateRefundAmount' => 1, ...$counts,
+            'lateRefunds' => 1, 'lateRefundAmount' => 1, 'preliminary' => true, ...$counts,
         ]);
 
-        yield 'late refunds and mixed participants are not mistakes' => [$results(), true];
+        yield 'late refunds, mixed participants and a preliminary sum are not mistakes' => [$results(), true];
         yield 'another currency' => [$results(otherCurrencies: 1), false];
         yield 'no amount' => [$results(withoutAmount: 1), false];
         yield 'too much refunded' => [$results(refundsAboveOrders: 1), false];

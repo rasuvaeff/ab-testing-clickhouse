@@ -21,7 +21,7 @@ ClickHouse для [`rasuvaeff/ab-testing`](https://github.com/rasuvaeff/ab-testi
 
 - PHP 8.3 – 8.6, 64 бита
 - ClickHouse 24.8 или новее; проверено на 24.8 и 25.6
-- `rasuvaeff/ab-testing` ^0.1, `rasuvaeff/ab-testing-stats` ^0.1
+- `rasuvaeff/ab-testing` ^0.2, `rasuvaeff/ab-testing-stats` ^0.2
 - `rasuvaeff/clickhouse-toolkit` ^1.14 и HTTP-клиент PSR-18, например `guzzlehttp/guzzle`
 
 ## Установка

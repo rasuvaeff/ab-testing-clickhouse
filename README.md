@@ -22,7 +22,7 @@ on them is made by
 
 - PHP 8.3 – 8.6, 64-bit
 - ClickHouse 24.8 or newer; tested on 24.8 and 25.6
-- `rasuvaeff/ab-testing` ^0.1, `rasuvaeff/ab-testing-stats` ^0.1
+- `rasuvaeff/ab-testing` ^0.2, `rasuvaeff/ab-testing-stats` ^0.2
 - `rasuvaeff/clickhouse-toolkit` ^1.14 and a PSR-18 HTTP client, such as `guzzlehttp/guzzle`
 
 ## Installation
@@ -189,7 +189,8 @@ $plan = new TestPlan(
 
 $conversions->verdict($plan, 'purchase')->comparisons['green']->outcome;
 $revenue->verdict($plan, 'net_revenue')->comparisons['green']->outcome;
-// BetterThanControl, WorseThanControl, NoDecisionYet or SampleRatioMismatch
+// BetterThanControl, WorseThanControl, NoDecisionYet or SampleRatioMismatch;
+// for a goal where fewer is better, such as an error, name it in lowerIsBetter of the plan
 ```
 
 `$conversions` and `$revenue` are the two reports above. The plan is made before the start,

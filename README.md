@@ -189,7 +189,8 @@ $plan = new TestPlan(
 
 $conversions->verdict($plan, 'purchase')->comparisons['green']->outcome;
 $revenue->verdict($plan, 'net_revenue')->comparisons['green']->outcome;
-// BetterThanControl, WorseThanControl, NoDecisionYet or SampleRatioMismatch
+// BetterThanControl, WorseThanControl, NoDecisionYet or SampleRatioMismatch;
+// for a goal where fewer is better, such as an error, name it in lowerIsBetter of the plan
 ```
 
 `$conversions` and `$revenue` are the two reports above. The plan is made before the start,

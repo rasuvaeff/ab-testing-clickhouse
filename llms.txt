@@ -24,6 +24,7 @@ composer require rasuvaeff/ab-testing-clickhouse
 - A goal is any text; values are escaped for the server by the reader.
 - Table names are free, `orders` or `refunds` too. A second set of tables in one database needs its own `migrationsTable`.
 - The `TestPlan` is stored when the test starts, with the weights it started with and without variants of weight 0. Do not rebuild it from the current `Experiment` at every look.
+- A goal where fewer is better, such as an error, is named in `lowerIsBetter` of the `TestPlan`; without it fewer errors are `WorseThanControl`.
 
 ## API
 

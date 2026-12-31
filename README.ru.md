@@ -187,7 +187,8 @@ $plan = new TestPlan(
 
 $conversions->verdict($plan, 'purchase')->comparisons['green']->outcome;
 $revenue->verdict($plan, 'net_revenue')->comparisons['green']->outcome;
-// BetterThanControl, WorseThanControl, NoDecisionYet или SampleRatioMismatch
+// BetterThanControl, WorseThanControl, NoDecisionYet или SampleRatioMismatch;
+// цель, где меньше — лучше, например ошибку, назовите в lowerIsBetter плана
 ```
 
 `$conversions` и `$revenue` — два отчёта выше. План составляют до старта, хранят вместе с
